@@ -94,7 +94,30 @@ app.addHook('preHandler', async (request, reply) => {
   return reply.code(503).send({ error: { code: 'FINANCIAL_WRITES_DISABLED', message: 'الكتابة المالية متوقفة حتى اعتماد بيئة التشغيل' } });
 });
 
-await app.register(helmet, { contentSecurityPolicy: false });
+// Content-Security-Policy: scripts and styles only from this origin. Inline script, eval and inline event
+// handler attributes are blocked. Inline style attributes are still allowed (style-src 'unsafe-inline') because
+// the interface sets them in markup; see CSP_MIGRATION_PLAN_AR.md for the plan to remove that concession.
+// upgrade-insecure-requests is intentionally omitted so local http testing keeps working behind the platform TLS.
+const CONTENT_SECURITY_POLICY = {
+  useDefaults: false,
+  reportOnly: config.CSP_MODE === 'report-only',
+  directives: {
+    defaultSrc: ["'self'"],
+    baseUri: ["'self'"],
+    objectSrc: ["'none'"],
+    frameAncestors: ["'none'"],
+    formAction: ["'self'"],
+    scriptSrc: ["'self'"],
+    scriptSrcAttr: ["'none'"],
+    styleSrc: ["'self'", "'unsafe-inline'"],
+    imgSrc: ["'self'", 'data:'],
+    fontSrc: ["'self'", 'data:'],
+    connectSrc: ["'self'"],
+    manifestSrc: ["'self'"],
+    workerSrc: ["'self'"]
+  }
+};
+await app.register(helmet, { contentSecurityPolicy: CONTENT_SECURITY_POLICY });
 await app.register(rateLimit, { max: config.RATE_LIMIT_MAX_PER_MINUTE, timeWindow: '1 minute' });
 await registerAuthRoutes(app);
 await registerFinancialRoutes(app);
