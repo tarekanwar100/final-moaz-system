@@ -777,3 +777,10 @@ window.App = (function () {
 
 document.addEventListener('DOMContentLoaded', () => App.boot());
 if (document.readyState === 'interactive' || document.readyState === 'complete') App.boot();
+
+/* طباعة الصفحة: الأزرار تحمل سمة data-print-page بدلا من معالج onclick داخل الصفحة (تتوافق مع سياسة CSP) */
+document.addEventListener('click', (e) => {
+  const t = e.target;
+  if (!t || !t.closest) return;
+  if (t.closest('[data-print-page]')) window.print();
+});

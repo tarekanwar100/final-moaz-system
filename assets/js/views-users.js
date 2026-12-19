@@ -105,7 +105,7 @@ Views.audit = function (ctx) {
     '<td class="small muted">' + U.esc((Store.office(r.office_id) || {}).name || '—') + '</td></tr>').join('');
   return '<div class="view-inner">' +
     V.pageHead('سجل التدقيق', 'كل إنشاء وتعديل وحذف، ومن قام به ومتى — ' + rows.length + ' حركة',
-      '<button class="btn btn-outline btn-sm" onclick="window.print()">طباعة</button>') +
+      '<button class="btn btn-outline btn-sm" data-print-page>طباعة</button>') +
     '<form class="toolbar" id="audit-filter"><div class="flex" style="gap:8px;flex-wrap:wrap">' +
       '<select class="select" name="action" aria-label="العملية" style="width:auto"><option value="">كل الأنواع</option>' +
         actions.map((a) => '<option value="' + U.esc(a) + '"' + (a === action ? ' selected' : '') + '>' + U.esc(Store.AUDIT_ACTION_AR[a] || a) + '</option>').join('') +

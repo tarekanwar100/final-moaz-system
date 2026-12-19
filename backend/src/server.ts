@@ -32,8 +32,11 @@ if (config.NODE_ENV === 'production' && !config.DATABASE_SSL) {
 
 const app = Fastify({
   logger: { level: config.LOG_LEVEL },
-  // Keep proxy headers untrusted until the deployed proxy CIDR is verified and configured.
-  trustProxy: false,
+  // Trust exactly TRUST_PROXY_HOPS proxy hops for X-Forwarded-For (0 = ignore it). Fastify 5 treats a plain
+  // number as fail-closed, so the hop count is applied as a function: an address is trusted only while its
+  // position counted from the socket is below the hop count. Render adds one hop, so the client address is the
+  // right-most X-Forwarded-For entry; client-supplied leading entries are never used.
+  trustProxy: config.TRUST_PROXY_HOPS > 0 ? (_address: string, hop: number) => hop < config.TRUST_PROXY_HOPS : false,
   bodyLimit: 1_048_576
 });
 
@@ -91,7 +94,30 @@ app.addHook('preHandler', async (request, reply) => {
   return reply.code(503).send({ error: { code: 'FINANCIAL_WRITES_DISABLED', message: 'الكتابة المالية متوقفة حتى اعتماد بيئة التشغيل' } });
 });
 
-await app.register(helmet, { contentSecurityPolicy: false });
+// Content-Security-Policy: scripts and styles only from this origin. Inline script, eval and inline event
+// handler attributes are blocked. Inline style attributes are still allowed (style-src 'unsafe-inline') because
+// the interface sets them in markup; see CSP_MIGRATION_PLAN_AR.md for the plan to remove that concession.
+// upgrade-insecure-requests is intentionally omitted so local http testing keeps working behind the platform TLS.
+const CONTENT_SECURITY_POLICY = {
+  useDefaults: false,
+  reportOnly: config.CSP_MODE === 'report-only',
+  directives: {
+    defaultSrc: ["'self'"],
+    baseUri: ["'self'"],
+    objectSrc: ["'none'"],
+    frameAncestors: ["'none'"],
+    formAction: ["'self'"],
+    scriptSrc: ["'self'"],
+    scriptSrcAttr: ["'none'"],
+    styleSrc: ["'self'", "'unsafe-inline'"],
+    imgSrc: ["'self'", 'data:'],
+    fontSrc: ["'self'", 'data:'],
+    connectSrc: ["'self'"],
+    manifestSrc: ["'self'"],
+    workerSrc: ["'self'"]
+  }
+};
+await app.register(helmet, { contentSecurityPolicy: CONTENT_SECURITY_POLICY });
 await app.register(rateLimit, { max: config.RATE_LIMIT_MAX_PER_MINUTE, timeWindow: '1 minute' });
 await registerAuthRoutes(app);
 await registerFinancialRoutes(app);

@@ -169,7 +169,7 @@ Views.officeTransferDoc = function (ctx) {
   }
   return '<div class="view-inner">' +
     V.pageHead(x.doc_label + ' ' + x.doc_no, 'من ' + (x.from_office_name || '') + ' إلى ' + (x.to_office_name || ''),
-      '<button class="btn btn-outline btn-sm" onclick="window.print()">طباعة</button>' +
+      '<button class="btn btn-outline btn-sm" data-print-page>طباعة</button>' +
       '<a class="btn btn-outline btn-sm" href="#/offices/transfers">كل الحوالات</a>') +
     '<div class="notice ' + (x.to_status === 'received' ? 'ok' : x.to_status === 'pending' ? 'warn' : 'bad') + '" style="margin-bottom:12px">' +
       U.ico(x.to_status === 'received' ? 'check' : 'alert', 'sm') +
@@ -265,7 +265,7 @@ Views.officeStatement = function (ctx) {
     '<td>' + (r.mismatch ? '<span class="badge amber dot">لم تُستلم بعد</span>' : r.counted ? '<span class="badge green dot">محسوبة</span>' : '<span class="badge gray dot">غير محسوبة</span>') + '</td></tr>').join('');
   return '<div class="view-inner">' +
     V.pageHead('كشف مطابقة بين المكتبين', 'الرصيد من وجهة نظر «' + U.esc(Store.office(me).name) + '»',
-      '<button class="btn btn-outline btn-sm" onclick="window.print()">طباعة</button>') +
+      '<button class="btn btn-outline btn-sm" data-print-page>طباعة</button>') +
     '<form class="toolbar" id="os-filter"><div class="flex" style="gap:8px;flex-wrap:wrap">' +
       '<select class="select" name="office" style="width:auto">' + others.map((o) => '<option value="' + U.esc(o.id) + '"' + (o.id === otherId ? ' selected' : '') + '>' + U.esc(o.name) + '</option>').join('') + '</select>' +
       '<select class="select" name="ccy" style="width:auto">' + codes.map((c) => '<option value="' + U.esc(c) + '"' + (c === code ? ' selected' : '') + '>' + U.esc(Store.nameOf(c)) + '</option>').join('') + '</select>' +

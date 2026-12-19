@@ -1,6 +1,7 @@
 /* sw.js — offline app shell cache. Works only when the app is served over http(s)
    (file:// cannot register a service worker; the app still runs fully offline from disk). */
-const CACHE = 'maadh-central-v46';
+// Revision suffix -r1: cached copies of the scripts changed by the CSP change (inline print handlers removed) are dropped on activation.
+const CACHE = 'maadh-central-v46-r1';
 const ASSETS = [
   './',
   './assets/css/base.css',

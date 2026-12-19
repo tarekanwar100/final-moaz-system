@@ -1,0 +1,154 @@
+name: Docker verify
+
+# Builds the real backend image from the repository root and runs it against a job-scoped,
+# throwaway PostgreSQL 16 container. Nothing is pushed to any registry and no deployment happens.
+#
+# Mode verified: PRODUCTION mode (NODE_ENV=production, DATABASE_SSL=true). The application refuses to
+# start in production without PostgreSQL SSL, so this job gives its throwaway PostgreSQL a self-signed
+# certificate that is created for this run only, and the app trusts it through NODE_EXTRA_CA_CERTS.
+# Certificate verification stays on (rejectUnauthorized). The guard in backend/src/server.ts is not changed.
+#
+# Migrations are applied only to this job's throwaway database, by the repository's own script
+# (npm run migrate, which runs dist/migrate.js), executed inside the built image.
+
+on:
+  push:
+    branches: [main, render-staging-fixes]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # CI_TEST_DB_PASSWORD is optional. When unset, the per-run masked GITHUB_TOKEN is the throwaway test-database password.
+    env:
+      POSTGRES_PASSWORD: ${{ secrets.CI_TEST_DB_PASSWORD || secrets.GITHUB_TOKEN }}
+      POSTGRES_DB: maadh_test
+      POSTGRES_USER: maadh_test
+      APP_PORT: "18080"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the backend image (no registry login or push)
+        run: docker build -f backend/Dockerfile -t maadh-ci:test .
+
+      - name: Create job network and throwaway TLS certificate
+        run: |
+          set -euo pipefail
+          CERT_DIR="$RUNNER_TEMP/maadh-ci-certs"
+          mkdir -p "$CERT_DIR/ca"
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$CERT_DIR/server.key" -out "$CERT_DIR/server.crt" \
+            -days 2 -subj "/CN=maadh-ci-pg" -addext "subjectAltName=DNS:maadh-ci-pg" -addext "basicConstraints=critical,CA:TRUE"
+          cp "$CERT_DIR/server.crt" "$CERT_DIR/ca/server-ca.crt"
+          # PostgreSQL refuses a private key that others can read or that the server user does not own.
+          docker run --rm -v "$CERT_DIR:/certs" postgres:16 sh -c 'chown postgres:postgres /certs/server.key && chmod 0600 /certs/server.key'
+          docker network create maadh-ci-net >/dev/null
+          # The URL is built from the job environment and stored only in the job environment (GITHUB_ENV).
+          url=$(python3 -I -c 'import os, urllib.parse as u; print("postgresql://" + os.environ["POSTGRES_USER"] + ":" + u.quote(os.environ["POSTGRES_PASSWORD"], safe="") + "@maadh-ci-pg:5432/" + os.environ["POSTGRES_DB"])')
+          {
+            echo "CERT_DIR=$CERT_DIR"
+            echo "DATABASE_URL=$url"
+          } >> "$GITHUB_ENV"
+
+      - name: Start throwaway PostgreSQL 16 with SSL enabled
+        run: |
+          set -euo pipefail
+          docker run -d --name maadh-ci-pg --network maadh-ci-net \
+            -e POSTGRES_DB -e POSTGRES_USER -e POSTGRES_PASSWORD \
+            -v "$CERT_DIR:/certs:ro" \
+            postgres:16 -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key >/dev/null
+          for i in $(seq 1 60); do
+            if [ "$(docker inspect -f '{{.State.Running}}' maadh-ci-pg)" != "true" ]; then
+              echo "PostgreSQL container stopped"; exit 1
+            fi
+            # Probed over TCP from another container, so the temporary init server (socket only) does not count.
+            if docker run --rm --network maadh-ci-net postgres:16 pg_isready -h maadh-ci-pg -p 5432 -U "$POSTGRES_USER" -d "$POSTGRES_DB"; then
+              echo "PostgreSQL is accepting connections"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL did not become ready in time"
+          exit 1
+
+      - name: Apply migrations to the throwaway database (repository script)
+        run: |
+          set -euo pipefail
+          docker run --rm --network maadh-ci-net \
+            -e NODE_ENV=production -e DATABASE_SSL=true -e DATABASE_URL \
+            -e NODE_EXTRA_CA_CERTS=/certs/server-ca.crt \
+            -v "$CERT_DIR/ca:/certs:ro" \
+            maadh-ci:test npm run migrate
+
+      - name: Start the image in production mode on a non-default PORT
+        run: |
+          set -euo pipefail
+          docker run -d --name maadh-ci-app --network maadh-ci-net \
+            -e NODE_ENV=production -e PORT="$APP_PORT" -e DATABASE_SSL=true -e DATABASE_URL \
+            -e NODE_EXTRA_CA_CERTS=/certs/server-ca.crt \
+            -e FINANCIAL_WRITES_ENABLED=false -e PRODUCTION_APPROVAL=false \
+            -v "$CERT_DIR/ca:/certs:ro" \
+            maadh-ci:test >/dev/null
+          echo "container started"
+
+      - name: Verify the running container
+        run: |
+          set -euo pipefail
+          if [ "$(docker inspect -f '{{.State.Running}}' maadh-ci-app)" != "true" ]; then
+            echo "container is not running"; exit 1
+          fi
+          echo "container is running"
+
+          uid=$(docker exec maadh-ci-app id -u)
+          if [ "$uid" = "0" ]; then echo "container runs as root"; exit 1; fi
+          echo "container user id is non-root ($uid)"
+
+          # Listening socket must be on 0.0.0.0 (IPv4 all interfaces) at the non-default port.
+          # The app needs a few seconds to boot, so poll for the socket instead of checking once.
+          port_hex=$(printf '%04X' "$APP_PORT")
+          listening=""
+          for i in $(seq 1 45); do
+            if [ "$(docker inspect -f '{{.State.Running}}' maadh-ci-app)" != "true" ]; then break; fi
+            if docker exec maadh-ci-app cat /proc/net/tcp | awk -v want="00000000:$port_hex" '$2 == want && $4 == "0A" {found = 1} END {exit found ? 0 : 1}'; then
+              listening=1; break
+            fi
+            sleep 2
+          done
+          if [ -z "$listening" ]; then echo "no LISTEN socket on 0.0.0.0:$APP_PORT"; exit 1; fi
+          echo "process listens on 0.0.0.0:$APP_PORT, so PORT is respected"
+
+          # Health is probed from a different container on the job network (not loopback inside the app container).
+          health_file="$RUNNER_TEMP/maadh-ci-healthz.out"
+          ok=""
+          for i in $(seq 1 45); do
+            if [ "$(docker inspect -f '{{.State.Running}}' maadh-ci-app)" != "true" ]; then break; fi
+            docker run --rm --network maadh-ci-net maadh-ci:test wget -S -O - "http://maadh-ci-app:$APP_PORT/healthz" > "$health_file" 2>&1 || true
+            if grep -q 'HTTP/1.[01] 200' "$health_file"; then ok=1; break; fi
+            sleep 2
+          done
+          if [ -z "$ok" ]; then echo "GET /healthz did not return 200 in time"; exit 1; fi
+          grep 'HTTP/1.[01]' "$health_file" | head -n 1
+          echo "GET /healthz returned 200 on port $APP_PORT"
+
+          docker run --rm --network maadh-ci-net maadh-ci:test wget -S -O - "http://maadh-ci-app:$APP_PORT/readyz" > "$health_file" 2>&1 || true
+          if ! grep -q 'HTTP/1.[01] 200' "$health_file"; then echo "GET /readyz did not return 200"; exit 1; fi
+          echo "GET /readyz returned 200 (database reachable over verified TLS)"
+
+      - name: Print logs on failure
+        if: failure()
+        run: |
+          echo "----- app (last 200 lines) -----"
+          docker logs maadh-ci-app 2>&1 | tail -n 200 || true
+          echo "----- PostgreSQL (last 40 lines) -----"
+          docker logs maadh-ci-pg 2>&1 | tail -n 40 || true
+
+      - name: Clean up containers, network and temporary certificate
+        if: always()
+        run: |
+          docker rm -f maadh-ci-app maadh-ci-pg >/dev/null 2>&1 || true
+          docker network rm maadh-ci-net >/dev/null 2>&1 || true
+          if [ -n "${CERT_DIR:-}" ]; then rm -rf "$CERT_DIR" || true; fi
