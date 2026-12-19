@@ -1,0 +1,47 @@
+# إعدادات الاستضافة: أنواع MIME الصحيحة لملفات التطبيق.
+# يعمل على خوادم أباتشي (InfinityFree وcPanel ومعظم الاستضافات المشتركة).
+# الملف مخفي في مدير الملفات عند كثير من الاستضافات: فعّل «إظهار الملفات المخفية»
+# وتأكد أنه مرفوع مع بقية الملفات في نفس المجلد الذي فيه index.html.
+
+<IfModule mod_mime.c>
+  AddType application/manifest+json .webmanifest
+  AddType text/javascript .js
+  AddType application/json .json
+  AddType image/png .png
+  AddType image/svg+xml .svg
+  AddType font/ttf .ttf
+  AddType text/css .css
+  AddDefaultCharset UTF-8
+</IfModule>
+
+<IfModule mod_dir.c>
+  DirectoryIndex index.html
+</IfModule>
+
+<IfModule mod_autoindex.c>
+  Options -Indexes
+</IfModule>
+
+# المانيفست وعامل الخدمة يُطلبان دائماً من الخادم بلا تخزين مؤقت،
+# حتى يصل تحديث التطبيق للمتصفح بعد أي تعديل.
+<IfModule mod_headers.c>
+  <FilesMatch "\.(webmanifest|json)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+  <FilesMatch "^sw\.js$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+</IfModule>
+
+# التنقّل داخل التطبيق بالـhash، فلا نحتاج أي إعادة كتابة للمسارات.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+</IfModule>
+
+# رؤوس أمان أساسية للتطبيق الثابت (لا تفرض CSP حتى لا تكسر قوالب الواجهة الحالية).
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Frame-Options "DENY"
+  Header always set Referrer-Policy "strict-origin-when-cross-origin"
+  Header always set Permissions-Policy "camera=(), microphone=(), geolocation=()"
+</IfModule>

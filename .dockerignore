@@ -1,0 +1,13 @@
+.git
+node_modules
+backend/node_modules
+backend/dist
+**/*.zip
+qa-tests
+*.md
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example

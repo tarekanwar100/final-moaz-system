@@ -1,0 +1,59 @@
+name: PostgreSQL integration
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: maadh_test
+          POSTGRES_USER: maadh_test
+          POSTGRES_PASSWORD: ${{ secrets.CI_TEST_DB_PASSWORD }}
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U maadh_test -d maadh_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://maadh_test:${{ secrets.CI_TEST_DB_PASSWORD }}@localhost:5432/maadh_test
+      TEST_DATABASE_URL: postgresql://maadh_test:${{ secrets.CI_TEST_DB_PASSWORD }}@localhost:5432/maadh_test
+      DATABASE_SSL: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Lockfile and Node runtime policy
+        run: node --version && npm --version && node -e "const p=require('./backend/package.json'); if (Number(process.versions.node.split('.')[0]) < 22) process.exit(1); if (p.engines?.node !== '>=22') process.exit(1);"
+      - name: Legacy application regression tests
+        run: node --test qa-tests/*.test.js
+      - name: Frontend JavaScript syntax check
+        run: find assets/js -name '*.js' -print0 | xargs -0 -n1 node --check
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci --no-audit --no-fund
+      - name: TypeScript build
+        working-directory: backend
+        run: npm run build
+      - name: Backend contract tests
+        working-directory: backend
+        run: npm test
+      - name: Apply PostgreSQL migrations
+        working-directory: backend
+        run: npm run migrate
+      - name: PostgreSQL integration tests
+        working-directory: backend
+        run: npm run test:postgres
