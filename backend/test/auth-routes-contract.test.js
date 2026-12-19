@@ -35,9 +35,10 @@ test('password change rotates other sessions and writes an audit event', () => {
   assert.match(routes, /auth\.password_changed/);
 });
 
-test('server registers authentication routes and does not trust arbitrary proxy headers', () => {
+test('server registers authentication routes and trusts only the configured proxy hop count', () => {
   assert.match(server, /registerAuthRoutes\(app\)/);
-  assert.match(server, /trustProxy: false/);
+  assert.match(server, /trustProxy: config\.TRUST_PROXY_HOPS > 0 \? /);
+  assert.doesNotMatch(server, /trustProxy: true/);
 });
 
 test('office-scoped authorization requires an explicit office context and checks membership', () => {

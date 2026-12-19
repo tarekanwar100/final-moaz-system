@@ -32,8 +32,11 @@ if (config.NODE_ENV === 'production' && !config.DATABASE_SSL) {
 
 const app = Fastify({
   logger: { level: config.LOG_LEVEL },
-  // Keep proxy headers untrusted until the deployed proxy CIDR is verified and configured.
-  trustProxy: false,
+  // Trust exactly TRUST_PROXY_HOPS proxy hops for X-Forwarded-For (0 = ignore it). Fastify 5 treats a plain
+  // number as fail-closed, so the hop count is applied as a function: an address is trusted only while its
+  // position counted from the socket is below the hop count. Render adds one hop, so the client address is the
+  // right-most X-Forwarded-For entry; client-supplied leading entries are never used.
+  trustProxy: config.TRUST_PROXY_HOPS > 0 ? (_address: string, hop: number) => hop < config.TRUST_PROXY_HOPS : false,
   bodyLimit: 1_048_576
 });
 
