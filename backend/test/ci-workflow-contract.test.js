@@ -11,3 +11,8 @@ test('CI runs legacy regression and frontend syntax checks before PostgreSQL bac
   assert.match(workflow, /npm run migrate/);
   assert.match(workflow, /npm run test:postgres/);
 });
+
+test('CI PostgreSQL service never starts with an empty superuser password when the optional CI secret is unset', () => {
+  assert.match(workflow, /POSTGRES_PASSWORD: \$\{\{ secrets\.CI_TEST_DB_PASSWORD \|\| secrets\.GITHUB_TOKEN \}\}/);
+  assert.doesNotMatch(workflow, /POSTGRES_PASSWORD: \$\{\{ secrets\.CI_TEST_DB_PASSWORD \}\}/);
+});

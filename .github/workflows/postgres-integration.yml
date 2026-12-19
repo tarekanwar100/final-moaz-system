@@ -12,13 +12,14 @@ permissions:
 jobs:
   postgres:
     runs-on: ubuntu-latest
+    # CI_TEST_DB_PASSWORD is optional. When unset, the per-run masked GITHUB_TOKEN is the throwaway test-database password.
     services:
       postgres:
         image: postgres:16
         env:
           POSTGRES_DB: maadh_test
           POSTGRES_USER: maadh_test
-          POSTGRES_PASSWORD: ${{ secrets.CI_TEST_DB_PASSWORD }}
+          POSTGRES_PASSWORD: ${{ secrets.CI_TEST_DB_PASSWORD || secrets.GITHUB_TOKEN }}
         ports:
           - 5432:5432
         options: >-
@@ -28,8 +29,8 @@ jobs:
           --health-retries 20
     env:
       NODE_ENV: test
-      DATABASE_URL: postgresql://maadh_test:${{ secrets.CI_TEST_DB_PASSWORD }}@localhost:5432/maadh_test
-      TEST_DATABASE_URL: postgresql://maadh_test:${{ secrets.CI_TEST_DB_PASSWORD }}@localhost:5432/maadh_test
+      DATABASE_URL: postgresql://maadh_test:${{ secrets.CI_TEST_DB_PASSWORD || secrets.GITHUB_TOKEN }}@localhost:5432/maadh_test
+      TEST_DATABASE_URL: postgresql://maadh_test:${{ secrets.CI_TEST_DB_PASSWORD || secrets.GITHUB_TOKEN }}@localhost:5432/maadh_test
       DATABASE_SSL: "false"
     steps:
       - uses: actions/checkout@v4
