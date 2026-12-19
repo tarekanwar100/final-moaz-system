@@ -108,10 +108,17 @@ jobs:
           echo "container user id is non-root ($uid)"
 
           # Listening socket must be on 0.0.0.0 (IPv4 all interfaces) at the non-default port.
+          # The app needs a few seconds to boot, so poll for the socket instead of checking once.
           port_hex=$(printf '%04X' "$APP_PORT")
-          if ! docker exec maadh-ci-app cat /proc/net/tcp | awk -v want="00000000:$port_hex" '$2 == want && $4 == "0A" {found = 1} END {exit found ? 0 : 1}'; then
-            echo "no LISTEN socket on 0.0.0.0:$APP_PORT"; exit 1
-          fi
+          listening=""
+          for i in $(seq 1 45); do
+            if [ "$(docker inspect -f '{{.State.Running}}' maadh-ci-app)" != "true" ]; then break; fi
+            if docker exec maadh-ci-app cat /proc/net/tcp | awk -v want="00000000:$port_hex" '$2 == want && $4 == "0A" {found = 1} END {exit found ? 0 : 1}'; then
+              listening=1; break
+            fi
+            sleep 2
+          done
+          if [ -z "$listening" ]; then echo "no LISTEN socket on 0.0.0.0:$APP_PORT"; exit 1; fi
           echo "process listens on 0.0.0.0:$APP_PORT, so PORT is respected"
 
           # Health is probed from a different container on the job network (not loopback inside the app container).
@@ -134,9 +141,10 @@ jobs:
       - name: Print logs on failure
         if: failure()
         run: |
-          docker logs maadh-ci-pg 2>&1 | tail -n 200 || true
-          echo "----- app -----"
+          echo "----- app (last 200 lines) -----"
           docker logs maadh-ci-app 2>&1 | tail -n 200 || true
+          echo "----- PostgreSQL (last 40 lines) -----"
+          docker logs maadh-ci-pg 2>&1 | tail -n 40 || true
 
       - name: Clean up containers, network and temporary certificate
         if: always()
