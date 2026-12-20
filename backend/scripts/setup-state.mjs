@@ -47,7 +47,13 @@ const USAGE = 'Usage: DATABASE_URL=<url> node backend/scripts/setup-state.mjs [-
   'Remote hosts are refused by default. Only with the owner\'s approval, add ' + REMOTE_OPT_IN_FLAG +
   ' and set DATABASE_SSL=true.\n';
 
-const REMOTE_REFUSED_TEXT = 'Refused: DATABASE_URL points to a host other than this machine. ' +
+// --help prints the usage and the exit codes, then exits 0. Error paths print only USAGE.
+const HELP_TEXT = USAGE +
+  'Exit codes: 0 complete, 10 fresh (empty), 20 partial or incomplete setup, 30 owner lockout, ' +
+  '40 schema not ready, 50 unreachable or unknown, 3 remote host refused, ' +
+  '2 configuration or usage error, 1 unexpected error. --help exits 0.\n';
+
+const REMOTE_REFUSED_TEXT = 'Refused: DATABASE_URL names a host that is not localhost, 127.0.0.1 or ::1. ' +
   'Nothing was connected and nothing was read. Remote checks are off by default. ' +
   'Use a local database for this check. Only with the owner\'s approval, set DATABASE_SSL=true and add ' +
   REMOTE_OPT_IN_FLAG + '. The host is not printed.\n';
@@ -284,7 +290,7 @@ function unreachableReport(code, { remote = false } = {}) {
 export async function main(argv = process.argv.slice(2), env = process.env, out = process.stdout, err = process.stderr) {
   const args = parseArgs(argv);
   if (args.help) {
-    out.write(USAGE);
+    out.write(HELP_TEXT);
     return EXIT.COMPLETE;
   }
   if (args.unknown.length > 0) {

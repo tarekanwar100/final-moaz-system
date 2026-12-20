@@ -15,9 +15,14 @@ import { EXIT, REMOTE_OPT_IN_FLAG, classifyDatabaseTarget, parseArgs } from '../
 const backendRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const scriptPath = path.join(backendRoot, 'scripts', 'setup-state.mjs');
 const PROBE_PASSWORD = 'Pw-Probe-7c1e-remote-guard';
-// Linux and macOS route the whole 127.0.0.0/8 block to loopback. The guard treats 127.0.0.2 as remote,
-// because only localhost, 127.0.0.1 and ::1 are accepted as this machine.
+// 127.0.0.2 is a LOCAL loopback address, not a remote host. It is used here only as a safe stand-in
+// for a remote host: the guard accepts exactly localhost, 127.0.0.1 and ::1 as this machine, so any other
+// address (including 127.0.0.2) is treated as remote. Nothing is sent outside this machine.
+// Linux routes the whole 127.0.0.0/8 block to loopback, so the listener can bind 127.0.0.2 there.
+// macOS normally has only 127.0.0.1 configured; on such machines the tests that need the stand-in skip
+// explicitly and say so, and the classifier test below still runs.
 const REMOTE_LOOPBACK_ALIAS = '127.0.0.2';
+const STAND_IN_SKIP = 'skipped: 127.0.0.2 (remote stand-in) cannot be bound on this machine; the guard run was not exercised';
 
 function listen(host) {
   return new Promise((resolve, reject) => {
@@ -59,7 +64,7 @@ function assertNoSecrets(result, forbidden) {
   }
 }
 
-test('classifier accepts only localhost, 127.0.0.1 and ::1 as this machine', () => {
+test('classifier accepts only localhost, 127.0.0.1 and ::1 as this machine (127.0.0.2 is loopback but refused as remote)', () => {
   for (const url of [
     `postgres://u:${PROBE_PASSWORD}@localhost:5432/maadh_x_test`,
     `postgres://u:${PROBE_PASSWORD}@127.0.0.1/maadh_x_test`,
@@ -69,7 +74,7 @@ test('classifier accepts only localhost, 127.0.0.1 and ::1 as this machine', () 
   }
   for (const url of [
     `postgres://u:${PROBE_PASSWORD}@db.example.com/maadh`,
-    `postgres://u:${PROBE_PASSWORD}@${REMOTE_LOOPBACK_ALIAS}/maadh`,
+    `postgres://u:${PROBE_PASSWORD}@${REMOTE_LOOPBACK_ALIAS}/maadh`, // local loopback, but not one of the three allowed addresses
     `postgres://u:${PROBE_PASSWORD}@db.example.com./maadh`
   ]) {
     assert.deepEqual(classifyDatabaseTarget(url), { problem: null, remote: true }, url.replace(PROBE_PASSWORD, '***'));
@@ -99,16 +104,16 @@ test('parseArgs recognises only the explicit remote opt-in flag', () => {
   assert.deepEqual(parseArgs(['--allow-remote']).unknown, ['--allow-remote']);
 });
 
-test('default run refuses a remote host with exit 3, no connection and no host or password printed', async (t) => {
+test('default run refuses the remote stand-in (127.0.0.2) with exit 3, no connection and no host or password printed', async (t) => {
   const server = await listen(REMOTE_LOOPBACK_ALIAS).catch(() => null);
-  if (!server) return t.skip('127.0.0.2 is not bindable on this machine');
+  if (!server) return t.skip(STAND_IN_SKIP);
   try {
     const port = server.address().port;
     const url = `postgres://u:${PROBE_PASSWORD}@${REMOTE_LOOPBACK_ALIAS}:${port}/maadh_x_test`;
     const result = await runScript(['--json'], cleanEnv(url, { DATABASE_SSL: 'true' }));
     assert.equal(result.code, EXIT.REMOTE_REFUSED);
     assert.equal(result.stdout, '', 'no report is written for a refused remote host');
-    assert.match(result.stderr, /Refused: DATABASE_URL points to a host other than this machine/);
+    assert.match(result.stderr, /Refused: DATABASE_URL names a host that is not localhost, 127\.0\.0\.1 or ::1/);
     assert.equal(server.connectionCount, 0, 'no connection may be attempted by default');
     assertNoSecrets(result, [REMOTE_LOOPBACK_ALIAS, String(port)]);
   } finally {
@@ -116,9 +121,9 @@ test('default run refuses a remote host with exit 3, no connection and no host o
   }
 });
 
-test('explicit opt-in with TLS connects to a remote host, prints the unmistakable banner, and keeps the output free of secrets', async (t) => {
+test('explicit opt-in with TLS connects to the remote stand-in (127.0.0.2), prints the banner, and keeps the output free of secrets', async (t) => {
   const server = await listen(REMOTE_LOOPBACK_ALIAS).catch(() => null);
-  if (!server) return t.skip('127.0.0.2 is not bindable on this machine');
+  if (!server) return t.skip(STAND_IN_SKIP);
   try {
     const port = server.address().port;
     const url = `postgres://u:${PROBE_PASSWORD}@${REMOTE_LOOPBACK_ALIAS}:${port}/maadh_x_test`;
@@ -138,7 +143,7 @@ test('explicit opt-in with TLS connects to a remote host, prints the unmistakabl
 
 test('opt-in without DATABASE_SSL=true is refused with exit 2 and no connection', async (t) => {
   const server = await listen(REMOTE_LOOPBACK_ALIAS).catch(() => null);
-  if (!server) return t.skip('127.0.0.2 is not bindable on this machine');
+  if (!server) return t.skip(STAND_IN_SKIP);
   try {
     const port = server.address().port;
     const url = `postgres://u:${PROBE_PASSWORD}@${REMOTE_LOOPBACK_ALIAS}:${port}/maadh_x_test`;
