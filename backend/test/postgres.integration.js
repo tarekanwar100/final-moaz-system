@@ -20,7 +20,7 @@ await client.connect();
 try {
   await client.query('BEGIN');
 
-  await check('all thirteen migrations are applied and checksummed', async () => {
+  await check('all fourteen migrations are applied and checksummed', async () => {
     const result = await client.query(`
       SELECT version, checksum_sha256
       FROM schema_migrations
@@ -39,7 +39,8 @@ try {
       '010_exchange_settlement_modes.sql',
       '011_office_asset_management.sql',
       '012_business_day_close_guard.sql',
-      '013_tripoli_office_timezone_default.sql'
+      '013_tripoli_office_timezone_default.sql',
+      '014_office_setup_profile.sql'
     ]);
     for (const row of result.rows) assert.match(row.checksum_sha256, /^[a-f0-9]{64}$/);
   });

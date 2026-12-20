@@ -23,7 +23,8 @@ test('PostgreSQL migration chain is complete, ordered, and uniquely versioned', 
     '010_exchange_settlement_modes.sql',
     '011_office_asset_management.sql',
     '012_business_day_close_guard.sql',
-    '013_tripoli_office_timezone_default.sql'
+    '013_tripoli_office_timezone_default.sql',
+    '014_office_setup_profile.sql'
   ]);
   assert.equal(new Set(files.map((name) => name.slice(0, 3))).size, files.length);
 });
