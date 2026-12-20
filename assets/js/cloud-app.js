@@ -26,6 +26,61 @@
     root.hidden = false;
     root.innerHTML = `<main class="cloud-wrap"><section class="cloud-card">${content}</section></main>`;
   }
+  function setupScreen(message = '') {
+    state.user = null; state.offices = []; state.officeId = '';
+    frame(`<div class="cloud-brand">م</div><h1>إعداد النظام لأول مرة</h1>
+      <p class="cloud-muted">أكمل بيانات المكتب وحساب المالك. سيتم حفظ الإعداد مركزياً في قاعدة البيانات.</p>
+      <form id="cloud-setup" class="cloud-form">
+        <h3>١) المكتب</h3>
+        <label>اسم المكتب<input name="officeName" required maxlength="120" placeholder="مكتب معاذ للصرافة"></label>
+        <label>كود المكتب<input name="officeCode" required minlength="2" maxlength="16" pattern="[A-Za-z0-9_-]+" dir="ltr" placeholder="MAADH"></label>
+        <label>العملة الأساسية<input value="دينار تونسي (TND) — منزلتان عشريتان" readonly></label>
+        <h3>٢) حساب المالك</h3>
+        <label>اسم المالك<input name="adminName" required maxlength="120"></label>
+        <label>اسم المستخدم<input name="adminUsername" required minlength="3" maxlength="40" pattern="[A-Za-z0-9._-]+" autocomplete="username" dir="ltr"></label>
+        <label>كلمة مرور الإعداد الأولي (Bootstrap Secret)<input name="bootstrapSecret" type="password" required minlength="32" maxlength="256" autocomplete="off"></label>
+        <label>كلمة مرور المالك<input name="adminPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+        <p class="cloud-muted">مفتاح Bootstrap يُرسل عبر HTTPS لتنفيذ الإعداد فقط، ولا يُحفظ في المتصفح أو قاعدة البيانات.</p>
+        <p class="cloud-error" id="cloud-setup-error" role="alert">${esc(message)}</p>
+        <button class="cloud-primary">إنشاء المكتب وحساب المالك</button>
+      </form>
+      <p class="cloud-foot">لا تُدخل بيانات مالية افتتاحية هنا. إنشاء الخزائن والأرصدة يحتاج إلى مسار إعداد محاسبي مستقل ومعتمد.</p>`);
+    const form=document.getElementById('cloud-setup');
+    form.addEventListener('submit',async e=>{
+      e.preventDefault();
+      const button=form.querySelector('button'); const error=document.getElementById('cloud-setup-error');
+      button.disabled=true; error.textContent='';
+      try {
+        await api('/api/v1/setup/bootstrap',{method:'POST',
+          headers:{'X-Bootstrap-Secret':form.elements.bootstrapSecret.value},
+          body:JSON.stringify({
+            officeCode:form.elements.officeCode.value.trim().toUpperCase(),
+            officeName:form.elements.officeName.value.trim(),
+            adminUsername:form.elements.adminUsername.value.trim().toLowerCase(),
+            adminName:form.elements.adminName.value.trim(),
+            adminPassword:form.elements.adminPassword.value
+          })
+        });
+        login('تم إنشاء المكتب وحساب المالك. سجّل الدخول الآن، ثم غيّر كلمة المرور المؤقتة.');
+      } catch(err) {
+        error.textContent=err.message;
+        button.disabled=false;
+      }
+    });
+  }
+  async function showInitialEntry() {
+    try {
+      const status=await api('/api/v1/setup/status');
+      if(status.setupRequired) {
+        if(status.bootstrapEnabled) setupScreen();
+        else frame(`<div class="cloud-brand">م</div><h1>الإعداد الأولي غير مفعّل</h1><p class="cloud-error">قاعدة البيانات لا تحتوي على مكتب بعد، لكن مفتاح الإعداد الأولي غير مضبوط على الخادم. اطلب من المسؤول ضبط BOOTSTRAP_SECRET ثم أعد المحاولة.</p><button id="setup-retry" class="cloud-primary">إعادة المحاولة</button>`);
+        const retry=document.getElementById('setup-retry'); if(retry)retry.onclick=showInitialEntry;
+      } else login();
+    } catch(err) {
+      frame(`<div class="cloud-brand">م</div><h1>تعذر التحقق من إعداد النظام</h1><p class="cloud-error">${esc(err.message)}</p><button id="setup-retry" class="cloud-primary">إعادة المحاولة</button>`);
+      document.getElementById('setup-retry').onclick=showInitialEntry;
+    }
+  }
   function login(message = '') {
     state.user = null; state.offices = []; state.officeId = '';
     frame(`<div class="cloud-brand">م</div><h1>مكتب معاذ للصرافة</h1><p class="cloud-muted">تسجيل الدخول إلى النظام المركزي</p>
@@ -89,7 +144,7 @@
       shell(`<h2>الخزائن</h2><div class="cloud-table-wrap"><table class="cloud-table"><thead><tr><th>الخزنة</th><th>العملة</th><th>الرصيد الدفتري</th></tr></thead><tbody>${rows||'<tr><td colspan="3">لا توجد خزائن مفعلة</td></tr>'}</tbody></table></div>`,'vaults');
     } catch(err) { shell(`<h2>الخزائن</h2><p class="cloud-error">${esc(err.message)}</p>`,'vaults'); }
   }
-  function formatMinor(value, code) { const digits=code==='TND'||code==='LYD'?3:2; try { const n=BigInt(value); const negative=n<0n; const abs=negative?-n:n; const scale=10n**BigInt(digits); const whole=abs/scale; const fraction=String(abs%scale).padStart(digits,'0'); return `${negative?'−':''}${new Intl.NumberFormat('ar-EG').format(whole)}.${fraction}`; } catch { return String(value); } }
+  function formatMinor(value, code) { const digits=code==='LYD'?3:2; try { const n=BigInt(value); const negative=n<0n; const abs=negative?-n:n; const scale=10n**BigInt(digits); const whole=abs/scale; const fraction=String(abs%scale).padStart(digits,'0'); return `${negative?'−':''}${new Intl.NumberFormat('ar-EG').format(whole)}.${fraction}`; } catch { return String(value); } }
   async function transactions(filters = {}) {
     state.view='transactions';
     const from=filters.from||'', to=filters.to||'', type=filters.type||'';
@@ -155,7 +210,7 @@
     return Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
   }
   function amountToMinor(value, code, allowZero = false) {
-    const digits=(code==='TND'||code==='LYD')?3:2;
+    const digits=code==='LYD'?3:2;
     const raw=String(value||'').trim().replace(/,/g,'.');
     if(!new RegExp('^\\d+(?:\\.\\d{1,'+digits+'})?$').test(raw)) throw new Error(`أدخل مبلغاً صحيحاً بحد أقصى ${digits} منازل عشرية`);
     const [whole, fraction='']=raw.split('.');
@@ -670,7 +725,11 @@
     document.getElementById('boot').hidden=true;
     document.getElementById('shell').hidden=true;
     try { await loadSession(); }
-    catch(err) { if(err.status===401) login(); else login(err.message); }
+    catch(err) {
+      if(err.status===401) await showInitialEntry();
+      else frame(`<div class="cloud-brand">م</div><h1>تعذر الاتصال بالنظام</h1><p class="cloud-error">${esc(err.message)}</p><button id="setup-retry" class="cloud-primary">إعادة المحاولة</button>`);
+      const retry=document.getElementById('setup-retry'); if(retry)retry.onclick=boot;
+    }
   }
   window.CloudApp={boot};
 })();
