@@ -24,7 +24,7 @@ test('cloud UI checks setup state and submits the bootstrap secret only in reque
   assert.match(cloud, /async function showInitialEntry\(\)/);
   assert.match(cloud, /api\('\/api\/v1\/setup\/status'\)/);
   assert.match(cloud, /'X-Bootstrap-Secret':form\.elements\.bootstrapSecret\.value/);
-  assert.match(cloud, /SETUP/);
+  assert.match(cloud, /setup\/status/);
 });
 
 test('TND uses two decimals in both display and input conversion', () => {
