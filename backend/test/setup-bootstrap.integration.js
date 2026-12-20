@@ -303,6 +303,28 @@ await check('an injected failure inside the transaction rolls back every row and
   await expectCounts({ ...EMPTY, offices: 1, users: 1, roles: 1, vaults: 1, audit: 2 });
 });
 
+await check('a transient database error (SQLSTATE 08006) inside the transaction answers 503 and commits nothing', async () => {
+  await resetDatabase();
+  await withDb((db) => db.query(`
+    CREATE FUNCTION setup_test_transient() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'setup integration transient failure' USING ERRCODE = '08006'; END $$;
+    CREATE TRIGGER setup_test_transient_trg BEFORE INSERT ON vaults
+      FOR EACH ROW EXECUTE FUNCTION setup_test_transient();
+  `));
+  await withApi(async (port) => {
+    const failed = await bootstrap(port, validBody());
+    assert.equal(failed.status, 503);
+    assert.equal(failed.json.error.code, 'SETUP_UNAVAILABLE');
+    assert.doesNotMatch(failed.text, /injected|setup_test_transient|08006/);
+  });
+  await expectCounts(EMPTY);
+  await withDb((db) => db.query('DROP TRIGGER setup_test_transient_trg ON vaults; DROP FUNCTION setup_test_transient();'));
+  await withApi(async (port) => {
+    assert.equal((await bootstrap(port, validBody())).status, 201);
+  });
+  await expectCounts({ ...EMPTY, offices: 1, users: 1, roles: 1, vaults: 1, audit: 2 });
+});
+
 await check('an injected failure at the vault insert rolls back the office, owner and role rows, and a retry succeeds', async () => {
   await resetDatabase();
   await withDb((db) => db.query(`

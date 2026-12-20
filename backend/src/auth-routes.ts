@@ -200,6 +200,13 @@ async function setupRowsPresent(db: SetupDb): Promise<{ hasUsers: boolean; hasOf
   return { hasUsers: result.rows[0]?.has_users === true, hasOffices: result.rows[0]?.has_offices === true };
 }
 
+// SQLSTATE classes 08 (connection), 53 (resources), 57P01-57P03 (shutdown or cannot-connect) and 40 (serialization or
+// deadlock) are transient. Node network codes cover a connection dropped mid-transaction.
+function isTransientDbError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && (/^(08|53|57P0[1-3]|40)/.test(code) || ['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE'].includes(code));
+}
+
 // Thrown inside the bootstrap transaction to roll back and answer with a specific, non-leaking code.
 class SetupRejection extends Error {
   status: number;
@@ -315,6 +322,11 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       await client.query('ROLLBACK').catch(() => { broken = true; });
       if (error instanceof SetupRejection) {
         outcome = { status: error.status, body: { error: { code: error.code, message: error.publicMessage } } };
+      } else if (isTransientDbError(error)) {
+        // Connection loss, shutdown, resource or serialization failures. A connection lost during COMMIT can leave the outcome
+        // unknown, so the message tells the operator to check the state before retrying (a retry then answers BOOTSTRAP_ALREADY_USED).
+        request.log.error({ err: error }, 'Initial bootstrap hit a transient database error');
+        outcome = { status: 503, body: { error: { code: 'SETUP_UNAVAILABLE', message: 'قاعدة البيانات غير متاحة الآن. أعد فتح الصفحة للتحقق من حالة الإعداد قبل أي محاولة جديدة' } } };
       } else {
         request.log.error({ err: error }, 'Initial bootstrap failed');
         outcome = { status: 409, body: { error: { code: 'BOOTSTRAP_FAILED', message: 'تعذر إتمام الإعداد الأولي؛ لم يتم إنشاء بيانات جزئية' } } };

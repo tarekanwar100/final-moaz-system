@@ -51,6 +51,7 @@ test('bootstrap state is re-read under the advisory lock inside one transaction,
   assert.match(bootstrap, /CURRENCY_UNAVAILABLE/);
   assert.match(bootstrap, /SETUP_UNAVAILABLE/);
   assert.match(bootstrap, /BOOTSTRAP_FAILED/);
+  assert.match(bootstrap, /isTransientDbError\(error\)/);
 });
 
 test('opening balance follows the vault model: stored on the vault, never as a ledger movement', () => {
