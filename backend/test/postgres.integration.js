@@ -39,7 +39,8 @@ try {
       '010_exchange_settlement_modes.sql',
       '011_office_asset_management.sql',
       '012_business_day_close_guard.sql',
-      '013_tripoli_office_timezone_default.sql'
+      '013_tripoli_office_timezone_default.sql',
+    '014_tnd_two_decimal_places.sql'
     ]);
     for (const row of result.rows) assert.match(row.checksum_sha256, /^[a-f0-9]{64}$/);
   });
