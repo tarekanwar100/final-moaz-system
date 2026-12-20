@@ -22,3 +22,18 @@
 
 .cloud-form textarea{width:100%;border:1px solid #d7e1db;border-radius:10px;padding:12px;background:white;font:inherit;min-height:88px;resize:vertical}.cloud-content>.cloud-primary{margin:0 0 14px}.cloud-content .cloud-form{max-width:620px;margin:14px 0 20px;padding:16px;border:1px solid #e1e9e4;border-radius:12px;background:#fbfdfb}.cloud-content .cloud-form button{margin-inline-end:6px}
 #auth{grid-template-columns:minmax(0,1fr);max-width:100%}
+
+/* First-time setup (central mode only) */
+.cloud-setup-form{max-width:720px;margin:14px auto 0;text-align:right}
+.cloud-setup-form fieldset{border:1px solid #e1e9e4;border-radius:12px;padding:14px 16px 16px;margin:0;min-width:0;background:#fbfdfb}
+.cloud-setup-form legend{font-size:14px;font-weight:800;color:#145b3f;padding:0 6px}
+.cloud-setup-form small{font-weight:400;color:#68766f;font-size:12px;line-height:1.5}
+.cloud-setup-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.cloud-setup-grid label{min-width:0}
+.cloud-span-2{grid-column:1/-1}
+.cloud-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin:12px 0}
+.cloud-state-msg{text-align:center;font-size:14px;min-height:0;margin:12px 0}
+.cloud-loading{text-align:center;margin:24px 0}
+.cloud-note-strong{font-weight:700;color:#7a2e0e;background:#fff6ee;border:1px solid #f1c9a8}
+#cloud-setup-stop{margin:0}
+@media(max-width:600px){.cloud-setup-grid{grid-template-columns:1fr}.cloud-span-2{grid-column:auto}}

@@ -664,13 +664,195 @@
     try { await api('/api/v1/auth/logout',{method:'POST'}); } catch (_) { /* expired sessions are cleared by server/browser */ }
     login('تم تسجيل الخروج.');
   }
+  // ---- Central first-time setup -------------------------------------------------------------------------
+  // Boot order: the setup status is checked first, so the login form is never drawn before the answer is known.
+  // A status failure shows a retry state (never the login form, never the setup form). The bootstrap secret is
+  // typed by the operator, sent only in the x-bootstrap-secret header, and cleared from the form on send.
+  // Currencies and digit limits mirror the active rows of migration 002 (TND and USD; LYD is inactive).
+  const SETUP_CURRENCIES = [{ code: 'TND', name: 'دينار تونسي', minorUnit: 3 }, { code: 'USD', name: 'دولار أمريكي', minorUnit: 2 }];
+  const SETUP_PATTERNS = { officeCode: /^[A-Za-z0-9_-]{2,16}$/, phone: /^\+?[0-9 ()-]{6,24}$/, username: /^[A-Za-z0-9._-]{3,40}$/, amount: /^(0|[1-9]\d{0,11})(\.\d{1,6})?$/ };
+  const SETUP_SECRET_FIELDS = ['bootstrapSecret', 'adminPassword', 'adminPasswordConfirm'];
+  async function fetchSetupStatus() {
+    const response = await fetch('/api/v1/setup/status', { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || !data || typeof data.setupRequired !== 'boolean') {
+      const error = new Error('setup status unavailable');
+      error.status = response.status;
+      error.code = data?.error?.code || '';
+      throw error;
+    }
+    return data.setupRequired;
+  }
+  // Entry point after boot: status first, then the session. Every failure except "not signed in" lands on retry.
+  async function route() {
+    frame('<p class="cloud-muted cloud-loading" role="status">جارٍ التحقق من حالة النظام…</p>');
+    let setupRequired;
+    try { setupRequired = await fetchSetupStatus(); }
+    catch (error) { setupUnavailable(error); return; }
+    if (setupRequired) { setupScreen(); return; }
+    try { await loadSession(); }
+    catch (error) { if (error.status === 401) login(); else setupUnavailable(error); }
+  }
+  function setupUnavailable(error) {
+    const message = error?.code === 'SCHEMA_NOT_READY'
+      ? 'قاعدة البيانات غير جاهزة؛ يجب تشغيل الترحيلات أولاً قبل الإعداد الأولي. بعد التشغيل اضغط إعادة المحاولة.'
+      : 'تعذر الاتصال بالسيرفر الآن ولم يتم فتح أي شاشة. تأكد من الاتصال ثم اضغط إعادة المحاولة.';
+    frame(`<div class="cloud-brand">م</div><h1>مكتب معاذ للصرافة</h1><p class="cloud-error cloud-state-msg" role="alert">${esc(message)}</p>
+      <div class="cloud-actions"><button id="cloud-status-retry" class="cloud-primary" type="button">إعادة المحاولة</button></div>`);
+    document.getElementById('cloud-status-retry').addEventListener('click', () => route());
+  }
+  // Digits are normalised like amountToMinor (comma is a decimal separator) before the same checks as the server.
+  function normaliseAmount(value) {
+    return String(value ?? '').trim().replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[,٫]/g, '.');
+  }
+  function readSetupValues(form) {
+    const v = {};
+    ['officeCode', 'officeName', 'officePhone', 'commercialRegistration', 'officeAddress', 'baseCurrencyCode', 'initialVaultName', 'adminName', 'adminUsername'].forEach((k) => { v[k] = String(form.elements[k].value || '').trim(); });
+    v.initialVaultOpeningBalance = normaliseAmount(form.elements.initialVaultOpeningBalance.value);
+    return v;
+  }
+  // Returns the first Arabic problem with the non-secret fields, or '' when they all pass.
+  function setupProblem(form, v) {
+    const currency = SETUP_CURRENCIES.find((c) => c.code === v.baseCurrencyCode);
+    if (!SETUP_PATTERNS.officeCode.test(v.officeCode)) return 'رمز المكتب: حروف إنجليزية وأرقام وشرطة فقط، من 2 إلى 16 حرفاً';
+    if (v.officeName.length < 2 || v.officeName.length > 120) return 'اكتب اسم المكتب أو الشركة (من حرفين إلى 120 حرفاً)';
+    if (v.officePhone && !SETUP_PATTERNS.phone.test(v.officePhone)) return 'رقم الهاتف غير صحيح: أرقام ومسافات والرمز + فقط';
+    if (v.commercialRegistration.length > 60) return 'السجل التجاري أطول من 60 حرفاً';
+    if (v.officeAddress.length > 200) return 'العنوان أطول من 200 حرف';
+    if (!currency) return 'اختر عملة أساسية من القائمة';
+    if (v.initialVaultName.length < 2 || v.initialVaultName.length > 100) return 'اكتب اسم الخزنة الأولى (من حرفين إلى 100 حرف)';
+    if (!SETUP_PATTERNS.amount.test(v.initialVaultOpeningBalance)) return 'الرصيد الافتتاحي: أرقام فقط، صفر أو أكثر، بنقطة عشرية واحدة';
+    if (v.initialVaultOpeningBalance.includes('.') && v.initialVaultOpeningBalance.split('.')[1].replace(/0+$/, '').length > currency.minorUnit) {
+      return `الرصيد الافتتاحي: حتى ${currency.minorUnit} منازل عشرية لهذه العملة`;
+    }
+    if (v.adminName.length < 2 || v.adminName.length > 120) return 'اكتب الاسم الكامل للمدير (من حرفين إلى 120 حرفاً)';
+    if (!SETUP_PATTERNS.username.test(v.adminUsername)) return 'اسم المستخدم: حروف إنجليزية وأرقام و . _ - فقط، من 3 إلى 40 حرفاً';
+    const password = form.elements.adminPassword.value;
+    if (password.length < 12 || password.length > 256) return 'كلمة المرور يجب أن تكون 12 حرفاً على الأقل';
+    if (password !== form.elements.adminPasswordConfirm.value) return 'تأكيد كلمة المرور غير مطابق';
+    const secretLength = form.elements.bootstrapSecret.value.length;
+    if (secretLength < 32 || secretLength > 256) return 'رمز الإعداد يجب أن يكون 32 حرفاً على الأقل';
+    return '';
+  }
+  function clearSetupSecrets(form) {
+    SETUP_SECRET_FIELDS.forEach((name) => { form.elements[name].value = ''; });
+  }
+  // The secret travels only in this header. The request has no query string, no body field and no storage.
+  async function postBootstrap(secret, payload) {
+    try {
+      const response = await fetch('/api/v1/setup/bootstrap', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'x-bootstrap-secret': secret },
+        body: JSON.stringify(payload)
+      });
+      const data = await response.json().catch(() => ({}));
+      return { status: response.status, code: data?.error?.code || '' };
+    } catch (_) {
+      return { status: 0, code: 'NETWORK' };
+    }
+  }
+  // Maps every server outcome to an Arabic message. "retry" keeps the form open; "stop" disables it.
+  function setupOutcome(result) {
+    const key = `${result.status}:${result.code}`;
+    const table = {
+      '0:NETWORK': ['retry', 'تعذر الوصول إلى السيرفر ولم نعرف نتيجة الإرسال. قبل إعادة المحاولة جرّب تسجيل الدخول بحساب المدير؛ إذا لم يعمل فأعد الإعداد.'],
+      '400:INVALID_BOOTSTRAP_DATA': ['retry', 'راجع البيانات المدخلة؛ بعض الحقول لا تطابق الشروط المطلوبة.'],
+      '403:BOOTSTRAP_REJECTED': ['retry', 'رمز الإعداد غير صحيح. أعد إدخاله بدقة. المحاولات محدودة، ولم يتم حفظ أي بيانات.'],
+      '403:ORIGIN_REJECTED': ['stop', 'هذا العنوان غير مسموح للإعداد. افتح الموقع من عنوانه الرسمي.'],
+      '404:NOT_FOUND': ['stop', 'الإعداد الأولي معطل على هذا السيرفر لأن رمز الإعداد غير مضبوط في إعدادات الاستضافة. راجع مسؤول النظام.'],
+      '409:BOOTSTRAP_ALREADY_USED': ['stop', 'تم إعداد النظام بالفعل. اضغط إعادة فحص الحالة ثم سجّل الدخول بحساب المدير.'],
+      '409:SETUP_INCONSISTENT': ['stop', 'توجد بيانات إعداد جزئية في قاعدة البيانات، ولم يتم تعديل أي شيء. لا تعد المحاولة؛ تواصل مع الدعم الفني.'],
+      '409:BOOTSTRAP_FAILED': ['retry', 'تعذر إتمام الإعداد ولم يتم إنشاء أي بيانات. أعد المحاولة، وإذا تكرر الخطأ تواصل مع الدعم الفني.'],
+      '422:CURRENCY_UNAVAILABLE': ['retry', 'العملة الأساسية المختارة غير متاحة للتشغيل. اختر عملة أخرى.'],
+      '503:SETUP_UNAVAILABLE': ['retry', 'قاعدة البيانات غير متاحة الآن ولم يتم إنشاء أي بيانات. أعد المحاولة بعد قليل.'],
+      '503:SCHEMA_NOT_READY': ['stop', 'قاعدة البيانات غير جاهزة؛ يجب تشغيل الترحيلات أولاً ثم إعادة فحص الحالة.']
+    };
+    if (result.status === 429) return ['stop', 'تم تجاوز عدد محاولات الإعداد المسموح بها. انتظر ساعة ثم أعد المحاولة.'];
+    if (table[key]) return table[key];
+    return ['retry', 'لم يكتمل الإعداد لسبب غير متوقع. أعد المحاولة بعد قليل، وإذا تكرر الخطأ تواصل مع الدعم الفني.'];
+  }
+  function setupScreen() {
+    state.view = 'setup';
+    const currencyOptions = SETUP_CURRENCIES.map((c) => `<option value="${esc(c.code)}"${c.code === 'TND' ? ' selected' : ''}>${esc(c.name)} (${esc(c.code)})</option>`).join('');
+    frame(`<div class="cloud-brand">م</div><h1>الإعداد الأولي للمكتب</h1>
+      <p class="cloud-muted">تنشئ هذه الشاشة المكتب والمدير الأول والخزنة الأولى مرة واحدة فقط. لا تظهر بعد اكتمال الإعداد.</p>
+      <form id="cloud-setup" class="cloud-form cloud-setup-form" novalidate>
+        <fieldset><legend>بيانات المكتب</legend><div class="cloud-setup-grid">
+          <label>رمز المكتب<input name="officeCode" required maxlength="16" dir="ltr" placeholder="HQ" autocomplete="off" autocapitalize="characters"><small>حروف إنجليزية وأرقام وشرطة، من 2 إلى 16 حرفاً</small></label>
+          <label>اسم المكتب أو الشركة<input name="officeName" required minlength="2" maxlength="120" autocomplete="organization"></label>
+          <label>رقم الهاتف (اختياري)<input name="officePhone" type="tel" maxlength="24" dir="ltr" autocomplete="tel"></label>
+          <label>السجل التجاري (اختياري)<input name="commercialRegistration" maxlength="60" autocomplete="off"></label>
+          <label class="cloud-span-2">العنوان (اختياري)<input name="officeAddress" maxlength="200" autocomplete="street-address"></label>
+          <label>العملة الأساسية<select name="baseCurrencyCode" required>${currencyOptions}</select></label>
+        </div></fieldset>
+        <fieldset><legend>الخزنة الأولى</legend><div class="cloud-setup-grid">
+          <label>اسم الخزنة<input name="initialVaultName" required minlength="2" maxlength="100" placeholder="مثال: الخزنة الرئيسية" autocomplete="off"></label>
+          <label>الرصيد الافتتاحي<input name="initialVaultOpeningBalance" inputmode="decimal" dir="ltr" value="0" required autocomplete="off"><small>بالعملة الأساسية، صفر أو أكثر</small></label>
+        </div></fieldset>
+        <fieldset><legend>حساب المدير الأول</legend><div class="cloud-setup-grid">
+          <label>الاسم الكامل<input name="adminName" required minlength="2" maxlength="120" autocomplete="name"></label>
+          <label>اسم المستخدم<input name="adminUsername" required minlength="3" maxlength="40" dir="ltr" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+          <label>كلمة المرور<input name="adminPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"><small>12 حرفاً على الأقل</small></label>
+          <label>تأكيد كلمة المرور<input name="adminPasswordConfirm" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+        </div></fieldset>
+        <fieldset><legend>رمز الإعداد</legend>
+          <label>رمز الإعداد الأولي<input name="bootstrapSecret" type="password" required minlength="32" maxlength="256" dir="ltr" autocomplete="off" autocapitalize="off" spellcheck="false"><small>الرمز المضبوط مؤقتاً في إعدادات الاستضافة. لا يُحفظ في المتصفح ويُمسح من الشاشة بعد الإرسال.</small></label>
+        </fieldset>
+        <p class="cloud-error" id="cloud-setup-error" role="alert"></p>
+        <div class="cloud-actions" id="cloud-setup-stop" hidden><button type="button" id="cloud-setup-recheck" class="cloud-quiet">إعادة فحص الحالة</button></div>
+        <button class="cloud-primary" id="cloud-setup-submit" type="submit">إنشاء المكتب والمدير الأول</button>
+      </form>
+      <p class="cloud-foot">يجب فتح الموقع عبر اتصال آمن HTTPS. لا يفتح هذا الإعداد الكتابة المالية العامة.</p>`);
+    const form = document.getElementById('cloud-setup');
+    const errorBox = document.getElementById('cloud-setup-error');
+    const submit = document.getElementById('cloud-setup-submit');
+    const stopBox = document.getElementById('cloud-setup-stop');
+    let inFlight = false;
+    let stopped = false;
+    const stop = (message) => { stopped = true; errorBox.textContent = message; submit.disabled = true; stopBox.hidden = false; };
+    document.getElementById('cloud-setup-recheck').addEventListener('click', () => route());
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (inFlight || stopped) return;
+      errorBox.textContent = '';
+      const values = readSetupValues(form);
+      const problem = setupProblem(form, values);
+      if (problem) { errorBox.textContent = problem; return; }
+      // The secret and both password fields leave the form before the request goes out, whatever the answer.
+      const secret = form.elements.bootstrapSecret.value;
+      const password = form.elements.adminPassword.value;
+      clearSetupSecrets(form);
+      inFlight = true;
+      submit.disabled = true;
+      submit.setAttribute('aria-busy', 'true');
+      const result = await postBootstrap(secret, {
+        officeCode: values.officeCode, officeName: values.officeName, officePhone: values.officePhone,
+        commercialRegistration: values.commercialRegistration, officeAddress: values.officeAddress,
+        baseCurrencyCode: values.baseCurrencyCode, adminName: values.adminName, adminUsername: values.adminUsername,
+        adminPassword: password, initialVaultName: values.initialVaultName, initialVaultOpeningBalance: values.initialVaultOpeningBalance
+      });
+      inFlight = false;
+      submit.removeAttribute('aria-busy');
+      if (result.status === 201) { setupDone(); return; }
+      const [mode, message] = setupOutcome(result);
+      if (mode === 'stop') stop(message);
+      else { errorBox.textContent = message; submit.disabled = false; }
+    });
+  }
+  function setupDone() {
+    frame(`<div class="cloud-brand">م</div><h1>تم إنشاء المكتب والمدير الأول</h1>
+      <p class="cloud-note cloud-note-strong">خطوة مطلوبة قبل الاستخدام: احذف قيمة رمز الإعداد (BOOTSTRAP_SECRET) من إعدادات الاستضافة وأعد تشغيل الخدمة. بعد ذلك لن يعمل الإعداد مرة أخرى.</p>
+      <p class="cloud-note">هذا الإعداد لا يفتح الكتابة المالية العامة؛ تبقى متوقفة إلى أن يتم اعتماد التشغيل صراحةً.</p>
+      <p class="cloud-muted">سجّل الدخول بحساب المدير، ثم غيّر كلمة المرور عند أول دخول.</p>
+      <div class="cloud-actions"><button id="cloud-setup-done" class="cloud-primary" type="button">متابعة إلى تسجيل الدخول</button></div>`);
+    document.getElementById('cloud-setup-done').addEventListener('click', () => login());
+  }
   async function boot() {
     if (state.booted) return;
     state.booted = true;
     document.getElementById('boot').hidden=true;
     document.getElementById('shell').hidden=true;
-    try { await loadSession(); }
-    catch(err) { if(err.status===401) login(); else login(err.message); }
+    await route();
   }
   window.CloudApp={boot};
 })();
