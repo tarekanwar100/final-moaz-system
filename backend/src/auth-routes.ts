@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { PoolClient } from 'pg';
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { pool } from './db.js';
 import { config } from './config.js';
 import {
@@ -139,12 +141,102 @@ export async function verifySessionCsrf(sessionId: string, cookieToken: string |
   return result.rowCount === 1;
 }
 
+// ---- First-time setup ---------------------------------------------------------------------------------
+// Bootstrap creates the office, its first owner (office_admin), the initial vault and the opening balance
+// in ONE transaction under a fixed advisory lock. State is re-read under the lock, so two racing requests
+// cannot both succeed, and any failure rolls back everything: no office without an owner or vault is left.
+// The opening balance follows the vault model used by POST /api/v1/vaults: it is stored on vaults
+// (opening_balance_minor), not as an account_movements row, so the append-only ledger stays untouched.
+// This route is exempt from the financial write gate by path (financial-write-gate.js). The vault insert
+// inside this transaction is the only ledger-adjacent write it makes; the gate stays closed for everything else.
+
+const optionalText = (max: number) =>
+  z.string().trim().max(max).optional().transform((value) => (value && value.length > 0 ? value : null));
+
+const DECIMAL_AMOUNT = /^(0|[1-9]\d{0,11})(\.\d{1,6})?$/;
+const MAX_MINOR_AMOUNT = BigInt('999999999999999999');
+
+const bootstrapSchema = z.object({
+  officeCode: z.string().trim().regex(/^[A-Za-z0-9_-]{2,16}$/).transform((value) => value.toUpperCase()),
+  officeName: z.string().trim().min(2).max(120),
+  officePhone: optionalText(24).refine((value) => value === null || /^\+?[0-9 ()-]{6,24}$/.test(value)),
+  commercialRegistration: optionalText(60),
+  officeAddress: optionalText(200),
+  baseCurrencyCode: z.string().trim().regex(/^[A-Z]{3}$/).optional().default('TND'),
+  adminName: z.string().trim().min(2).max(120),
+  adminUsername: z.string().trim().regex(/^[A-Za-z0-9._-]{3,40}$/).transform((value) => value.toLowerCase()),
+  adminPassword: z.string().min(12).max(256),
+  initialVaultName: z.string().trim().min(2).max(100),
+  initialVaultOpeningBalance: z.string().trim().regex(DECIMAL_AMOUNT).optional().default('0')
+}).strict();
+
+// Converts a decimal major-unit string to integer minor units. Returns null when the amount has more
+// decimal places than the currency allows, or when it does not fit the 18-digit amount limit.
+function majorToMinor(amount: string, minorUnit: number): string | null {
+  const [whole = '0', fraction = ''] = amount.split('.');
+  // Trailing zeros carry no value, so "0.00" is accepted for a 0-digit currency; any other extra digit is refused.
+  if (fraction.replace(/0+$/, '').length > minorUnit) return null;
+  const minor = BigInt(whole) * BigInt(10) ** BigInt(minorUnit) + BigInt(fraction.slice(0, minorUnit).padEnd(minorUnit, '0') || '0');
+  return minor > MAX_MINOR_AMOUNT ? null : minor.toString();
+}
+
+type SetupDb = { query: (text: string, values?: unknown[]) => Promise<{ rows: any[] }> };
+
+// The schema check is a single query so a partly migrated database answers "not ready" instead of erroring
+// on a missing table. Migration 014 columns are required because the bootstrap insert writes them.
+async function setupSchemaReady(db: SetupDb): Promise<boolean> {
+  const result = await db.query(`SELECT
+      to_regclass('public.offices') IS NOT NULL AND to_regclass('public.app_users') IS NOT NULL
+      AND to_regclass('public.user_office_roles') IS NOT NULL AND to_regclass('public.roles') IS NOT NULL
+      AND to_regclass('public.currencies') IS NOT NULL AND to_regclass('public.vaults') IS NOT NULL
+      AND to_regclass('public.audit_events') IS NOT NULL
+      AND (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'offices'
+           AND column_name IN ('phone', 'commercial_registration', 'address')) = 3 AS ready`);
+  return result.rows[0]?.ready === true;
+}
+
+async function setupRowsPresent(db: SetupDb): Promise<{ hasUsers: boolean; hasOffices: boolean }> {
+  const result = await db.query('SELECT EXISTS(SELECT 1 FROM app_users) AS has_users, EXISTS(SELECT 1 FROM offices) AS has_offices');
+  return { hasUsers: result.rows[0]?.has_users === true, hasOffices: result.rows[0]?.has_offices === true };
+}
+
+// Thrown inside the bootstrap transaction to roll back and answer with a specific, non-leaking code.
+class SetupRejection extends Error {
+  status: number;
+  code: string;
+  publicMessage: string;
+  constructor(status: number, code: string, publicMessage: string) {
+    super(code);
+    this.status = status;
+    this.code = code;
+    this.publicMessage = publicMessage;
+  }
+}
+
 export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
   app.decorateRequest('auth', null);
 
-  // One-time first-office bootstrap. The secret must be generated outside the app,
-  // injected only for setup, then removed from the deployment environment.
-  app.post<{ Body: { officeCode?: string; officeName?: string; adminUsername?: string; adminName?: string; adminPassword?: string } }>('/api/v1/setup/bootstrap', {
+  // Minimal, unauthenticated setup state for the boot flow. It answers only whether the first office is
+  // still missing. Any database or schema failure is a 503: it never reports setupRequired when unsure.
+  app.get('/api/v1/setup/status', {
+    config: { rateLimit: { max: 60, timeWindow: '1 minute' } }
+  }, async (request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    try {
+      if (!(await setupSchemaReady(pool))) {
+        return reply.code(503).send({ error: { code: 'SCHEMA_NOT_READY', message: 'قاعدة البيانات غير جاهزة؛ يجب تشغيل الترحيلات أولاً' } });
+      }
+      const rows = await setupRowsPresent(pool);
+      return { setupRequired: !rows.hasUsers && !rows.hasOffices };
+    } catch (error) {
+      request.log.error({ err: error }, 'Setup status check failed');
+      return reply.code(503).send({ error: { code: 'SETUP_STATUS_UNAVAILABLE', message: 'تعذر التحقق من حالة الإعداد الآن' } });
+    }
+  });
+
+  // One-time first-office setup. The secret must be generated outside the app, injected only for setup,
+  // then removed from the deployment environment. A wrong secret is 403 before any database work.
+  app.post<{ Body: unknown }>('/api/v1/setup/bootstrap', {
     config: { rateLimit: { max: 3, timeWindow: '1 hour' } }
   }, async (request, reply) => {
     if (!config.BOOTSTRAP_SECRET) return reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'المسار غير موجود' } });
@@ -153,44 +245,84 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     if (!supplied || !safeEqualText(supplied, config.BOOTSTRAP_SECRET)) {
       return reply.code(403).send({ error: { code: 'BOOTSTRAP_REJECTED', message: 'تعذر التحقق من صلاحية الإعداد الأولي' } });
     }
-    const body = request.body ?? {};
-    const officeCode = body.officeCode?.trim().toUpperCase();
-    const officeName = body.officeName?.trim();
-    const username = body.adminUsername?.trim().toLowerCase();
-    const adminName = body.adminName?.trim();
-    const password = body.adminPassword;
-    if (!officeCode || !/^[A-Z0-9_-]{2,16}$/.test(officeCode) || !officeName || officeName.length > 120 ||
-        !username || !/^[a-z0-9._-]{3,40}$/.test(username) || !adminName || adminName.length > 120 ||
-        !password || password.length < 12 || password.length > 256) {
-      return reply.code(400).send({ error: { code: 'INVALID_BOOTSTRAP_DATA', message: 'راجع بيانات المكتب والمدير وكلمة المرور (12 حرفاً على الأقل)' } });
+    const parsed = bootstrapSchema.safeParse(request.body ?? {});
+    if (!parsed.success) {
+      return reply.code(400).send({ error: { code: 'INVALID_BOOTSTRAP_DATA', message: 'راجع بيانات المكتب والمدير والخزنة وكلمة المرور (12 حرفاً على الأقل)' } });
     }
-    const passwordHash = await hashPassword(password);
-    const client = await pool.connect();
+    const input = parsed.data;
+    const passwordHash = await hashPassword(input.adminPassword);
+
+    let client: PoolClient;
+    try {
+      client = await pool.connect();
+    } catch (error) {
+      request.log.error({ err: error }, 'Setup database connection failed');
+      return reply.code(503).send({ error: { code: 'SETUP_UNAVAILABLE', message: 'قاعدة البيانات غير متاحة الآن؛ لم يتم إنشاء أي بيانات' } });
+    }
+
+    let outcome: { status: number; body: unknown };
+    let broken = false;
     try {
       await client.query('BEGIN');
       await client.query("SELECT pg_advisory_xact_lock(hashtext('maadh:first-admin-bootstrap'))");
-      const existing = await client.query('SELECT EXISTS(SELECT 1 FROM app_users) AS has_users, EXISTS(SELECT 1 FROM offices) AS has_offices');
-      if (existing.rows[0]?.has_users || existing.rows[0]?.has_offices) {
-        await client.query('ROLLBACK');
-        return reply.code(409).send({ error: { code: 'BOOTSTRAP_ALREADY_USED', message: 'تم إعداد النظام بالفعل' } });
+      if (!(await setupSchemaReady(client))) {
+        throw new SetupRejection(503, 'SCHEMA_NOT_READY', 'قاعدة البيانات غير جاهزة؛ يجب تشغيل الترحيلات أولاً');
       }
-      const office = await client.query<{ id: string }>(`INSERT INTO offices(code, name, local_currency_code, timezone)
-        VALUES ($1, $2, 'TND', 'Africa/Tripoli') RETURNING id`, [officeCode, officeName]);
+      const rows = await setupRowsPresent(client);
+      if (rows.hasUsers && rows.hasOffices) {
+        throw new SetupRejection(409, 'BOOTSTRAP_ALREADY_USED', 'تم إعداد النظام بالفعل');
+      }
+      if (rows.hasUsers || rows.hasOffices) {
+        throw new SetupRejection(409, 'SETUP_INCONSISTENT', 'توجد بيانات إعداد جزئية؛ لم يتم تعديل شيء. راجع الدعم الفني قبل المحاولة');
+      }
+      const currency = await client.query<{ minor_unit: number }>(
+        'SELECT minor_unit FROM currencies WHERE code = $1 AND is_active FOR SHARE', [input.baseCurrencyCode]);
+      const minorUnit = currency.rows[0]?.minor_unit;
+      if (typeof minorUnit !== 'number') {
+        throw new SetupRejection(422, 'CURRENCY_UNAVAILABLE', 'العملة الأساسية غير متاحة للتشغيل');
+      }
+      const openingMinor = majorToMinor(input.initialVaultOpeningBalance, minorUnit);
+      if (openingMinor === null) {
+        throw new SetupRejection(400, 'INVALID_BOOTSTRAP_DATA', 'راجع الرصيد الافتتاحي؛ عدد الكسور أكبر مما تسمح به هذه العملة');
+      }
+
+      const office = await client.query<{ id: string }>(`INSERT INTO offices(code, name, local_currency_code, timezone, phone, commercial_registration, address)
+        VALUES ($1, $2, $3, 'Africa/Tripoli', $4, $5, $6) RETURNING id`,
+        [input.officeCode, input.officeName, input.baseCurrencyCode, input.officePhone, input.commercialRegistration, input.officeAddress]);
+      const officeId = office.rows[0]!.id;
       const user = await client.query<{ id: string }>(`INSERT INTO app_users(username, display_name, password_hash, must_change_password)
-        VALUES ($1, $2, $3, true) RETURNING id`, [username, adminName, passwordHash]);
+        VALUES ($1, $2, $3, true) RETURNING id`, [input.adminUsername, input.adminName, passwordHash]);
+      const userId = user.rows[0]!.id;
       const adminRole = await client.query(`INSERT INTO user_office_roles(user_id, office_id, role_id)
-        SELECT $1, $2, id FROM roles WHERE code = 'office_admin' RETURNING role_id`,
-        [user.rows[0]!.id, office.rows[0]!.id]);
+        SELECT $1, $2, id FROM roles WHERE code = 'office_admin' RETURNING role_id`, [userId, officeId]);
       if (adminRole.rowCount !== 1) throw new Error('Required office_admin role is missing');
-      await client.query(`INSERT INTO audit_events(office_id, actor_user_id, action, entity_type, entity_id)
-        VALUES ($1, $2, 'system.bootstrap_completed', 'office', $1)`, [office.rows[0]!.id, user.rows[0]!.id]);
+      // Same statement shape and audit payload as POST /api/v1/vaults (office-asset-routes.ts), so the initial
+      // vault is indistinguishable from a vault created through the normal route.
+      const vault = await client.query(`INSERT INTO vaults(office_id, code, name, currency_code, opening_balance_minor)
+        VALUES ($1, 'MAIN', $2, $3, $4::bigint) RETURNING id, code, name, currency_code, opening_balance_minor::text, is_active, created_at`,
+        [officeId, input.initialVaultName, input.baseCurrencyCode, openingMinor]);
+      const vaultRow = vault.rows[0]!;
+      const vaultId = vaultRow.id as string;
+      await client.query(`INSERT INTO audit_events(office_id, actor_user_id, action, entity_type, entity_id, after_data)
+        VALUES ($1, $2, 'vault.created', 'vault', $3, $4::jsonb)`,
+        [officeId, userId, vaultId, JSON.stringify({ ...vaultRow, openingBalanceReason: openingMinor === '0' ? null : 'initial setup' })]);
+      await client.query(`INSERT INTO audit_events(office_id, actor_user_id, action, entity_type, entity_id, after_data)
+        VALUES ($1, $2, 'system.bootstrap_completed', 'office', $1, $3::jsonb)`,
+        [officeId, userId, JSON.stringify({ baseCurrencyCode: input.baseCurrencyCode, initialVaultCode: 'MAIN', openingBalanceMinor: openingMinor })]);
       await client.query('COMMIT');
-      return reply.code(201).send({ ok: true, message: 'تم إنشاء المكتب والمدير الأول. احذف BOOTSTRAP_SECRET من إعدادات الاستضافة ثم سجّل الدخول وغيّر كلمة المرور.' });
+      outcome = { status: 201, body: { ok: true, message: 'تم إنشاء المكتب والمدير الأول. احذف BOOTSTRAP_SECRET من إعدادات الاستضافة ثم سجّل الدخول وغيّر كلمة المرور.' } };
     } catch (error) {
-      await client.query('ROLLBACK');
-      request.log.error({ err: error }, 'Initial bootstrap failed');
-      return reply.code(409).send({ error: { code: 'BOOTSTRAP_FAILED', message: 'تعذر إتمام الإعداد الأولي؛ لم يتم إنشاء بيانات جزئية' } });
-    } finally { client.release(); }
+      await client.query('ROLLBACK').catch(() => { broken = true; });
+      if (error instanceof SetupRejection) {
+        outcome = { status: error.status, body: { error: { code: error.code, message: error.publicMessage } } };
+      } else {
+        request.log.error({ err: error }, 'Initial bootstrap failed');
+        outcome = { status: 409, body: { error: { code: 'BOOTSTRAP_FAILED', message: 'تعذر إتمام الإعداد الأولي؛ لم يتم إنشاء بيانات جزئية' } } };
+      }
+    } finally {
+      client.release(broken);
+    }
+    return reply.code(outcome.status).send(outcome.body);
   });
 
   app.post<{ Body: { username?: string; password?: string } }>('/api/v1/auth/login', {

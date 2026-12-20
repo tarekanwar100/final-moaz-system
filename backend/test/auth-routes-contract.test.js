@@ -48,11 +48,13 @@ test('office-scoped authorization requires an explicit office context and checks
   assert.match(routes, /office\.permissions\.includes\(permission\)/);
 });
 
-test('first administrator bootstrap is secret-gated, one-time, and creates TND office', () => {
+test('first administrator bootstrap is secret-gated, one-time, and creates a TND-default office in Tripoli time', () => {
   assert.match(routes, /BOOTSTRAP_SECRET/);
   assert.match(routes, /pg_advisory_xact_lock/);
   assert.match(routes, /BOOTSTRAP_ALREADY_USED/);
-  assert.match(routes, /VALUES \(\$1, \$2, 'TND', 'Africa\/Tripoli'\)/);
+  // Base currency is now an input that defaults to TND; it is bound as a parameter, not hard-coded.
+  assert.match(routes, /baseCurrencyCode: z\.string\(\)\.trim\(\)\.regex\(\/\^\[A-Z\]\{3\}\$\/\)\.optional\(\)\.default\('TND'\)/);
+  assert.match(routes, /VALUES \(\$1, \$2, \$3, 'Africa\/Tripoli', \$4, \$5, \$6\)/);
   assert.match(routes, /must_change_password\)\s*VALUES \(\$1, \$2, \$3, true\)/);
 });
 
