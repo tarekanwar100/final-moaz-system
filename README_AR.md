@@ -42,6 +42,8 @@
 ## أدلة التشغيل والإعداد
 
 - docs/runbooks/RAILWAY_HOSTINGER_RUNBOOK_AR.md: دليل التشغيل على Railway وHostinger، وخطوات الإعداد الأول (BOOTSTRAP_SECRET) بعد الهجرات.
+- docs/runbooks/SETUP_STATE_DIAGNOSTIC_AR.md: أداة تشخيص حالة الإعداد الأول (للقراءة فقط) وخطوات التحقيق اليدوي.
+- docs/runbooks/FINANCIAL_RUNTIME_TESTS_AR.md: اختبارات التشغيل المالي (npm run test:financial-runtime) على قاعدة بيانات مؤقتة محلية.
 
 ## متغيرات البيئة (الأسماء فقط)
 
