@@ -58,3 +58,6 @@ jobs:
       - name: PostgreSQL integration tests
         working-directory: backend
         run: npm run test:postgres
+      - name: First-time setup PostgreSQL tests
+        working-directory: backend
+        run: npm run test:setup
