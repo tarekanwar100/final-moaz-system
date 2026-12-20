@@ -35,7 +35,8 @@ Base path: `/api/v1`
 - `POST /api/v1/day-closures` — إقفال يوم المكتب.
 
 ## قواعد الطلبات والاستجابات
-- جميع الأرقام المالية minor-unit integers؛ الأسعار decimal strings.
+- جميع الأرقام المالية في طلبات الـAPI العادية minor-unit integers (مثال: 1250500 بوحدات صغرى لـ 1250.500 دينار تونسي TND، لأن TND له 3 منازل عشرية). الأسعار decimal strings.
+- الاستثناء الموثّق: حقل `initialVaultOpeningBalance` في `POST /api/v1/setup/bootstrap` يُرسل كنص عشري بوحدة العملة الكبرى (major unit)، مثل "1250.500" لـ 1250.500 TND، ويُحوَّل إلى minor-unit داخل الخادم حسب `minor_unit` للعملة المحلية. عدد المنازل المسموح به يتبع العملة (TND: 3 منازل، USD: 2 منازل).
 - `businessDate` بصيغة `YYYY-MM-DD`، والتوقيت `ISO-8601` مع timezone.
 - كل رد خطأ بالشكل `{ error: { code, message, requestId } }`.
 - `409 IDEMPOTENCY_CONFLICT` إذا أعيد المفتاح نفسه مع body مختلف.
