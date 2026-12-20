@@ -5,7 +5,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { trustProxyWarning } from '../src/trust-proxy-warning.ts';
+import { trustProxyWarning } from '../src/trust-proxy-warning.js';
 
 // Hop-count coverage for TRUST_PROXY_HOPS = 0, 1, 2 and 3.
 // The runtime tests start the real API entry point (src/server.ts through tsx) with a closed database port.
