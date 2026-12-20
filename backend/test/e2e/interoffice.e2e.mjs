@@ -92,7 +92,7 @@ const boot = await call('POST', '/api/v1/setup/bootstrap', {
 check('bootstrap creates head office and owner', boot.status === 201, `status ${boot.status}`);
 const office1 = (await q1(`SELECT id FROM offices WHERE code='IOHQ'`)).id;
 // No API creates a second office, so the branch row is inserted directly, mirroring the schema requirements.
-const office2 = (await q1(`INSERT INTO offices(code,name,local_currency_code,timezone) VALUES('BR2','Interoffice Branch Two','TND','Africa/Tunis') RETURNING id`)).id;
+const office2 = (await q1(`INSERT INTO offices(code,name,local_currency_code,timezone) VALUES('BR2','Interoffice Branch Two','TND','Africa/Tripoli') RETURNING id`)).id;
 const ownerId = (await q1(`SELECT id FROM app_users WHERE username='p3b_owner'`)).id;
 await q(`INSERT INTO user_office_roles(user_id,office_id,role_id) SELECT $1,$2,id FROM roles WHERE code='office_admin'`, [ownerId, office2]);
 check('second office row exists with TND local currency', !!office2 && (await q1('SELECT local_currency_code AS c FROM offices WHERE id=$1', [office2])).c.trim() === 'TND');
