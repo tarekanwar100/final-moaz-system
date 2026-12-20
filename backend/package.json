@@ -15,6 +15,7 @@
     "migrate": "node dist/migrate.js",
     "test:postgres": "node test/postgres.integration.js",
     "test:setup": "node test/setup-bootstrap.integration.js",
+    "test:setup-state": "node test/setup-state-diagnostic.integration.js",
     "ops:backup": "bash ../ops/backup-postgres.sh",
     "ops:restore": "bash ../ops/restore-postgres.sh",
     "test:financial-runtime": "node test/financial-runtime.integration.js"
