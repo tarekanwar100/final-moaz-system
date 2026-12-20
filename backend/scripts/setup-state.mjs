@@ -3,10 +3,16 @@
 //
 // It only runs SELECT statements inside a READ ONLY transaction on a session that also starts
 // read-only. It never repairs, updates, deletes, reactivates or inserts anything, and it never
-// prints connection strings, passwords, password hashes, usernames or office names.
+// prints connection strings, passwords, password hashes, usernames, host names or office names.
+//
+// Remote databases are refused by default. The check connects only to a loopback host
+// (localhost, 127.0.0.1, ::1). A remote host needs BOTH the explicit flag
+// --i-understand-remote-readonly AND DATABASE_SSL=true (TLS with certificate verification).
+// Use a remote target only with the owner's approval.
 //
 // Usage (DATABASE_URL must come from the environment, never from a command-line argument):
 //   DATABASE_URL=... node backend/scripts/setup-state.mjs [--json]
+//   DATABASE_URL=... DATABASE_SSL=true node backend/scripts/setup-state.mjs --json --i-understand-remote-readonly
 //
 // Exit codes:
 //   0   complete (S3)            an active owner and an active, fully configured office exist
@@ -15,6 +21,7 @@
 //   30  owner lockout (S8)      offices and users exist but no active owner can sign in
 //   40  schema not ready (S1)   migrations 001-014 are not fully applied
 //   50  unreachable or unknown  the database could not be reached or a check failed (S2, S7)
+//   3   refused                 DATABASE_URL names a remote host and the explicit opt-in was not given
 //   2   configuration or usage error (DATABASE_URL missing or malformed, unknown flag)
 //   1   unexpected error inside this script
 
@@ -28,12 +35,35 @@ export const EXIT = Object.freeze({
   OWNER_LOCKOUT: 30,
   SCHEMA_NOT_READY: 40,
   UNREACHABLE: 50,
+  REMOTE_REFUSED: 3,
   CONFIG_ERROR: 2,
   UNEXPECTED: 1
 });
 
+export const REMOTE_OPT_IN_FLAG = '--i-understand-remote-readonly';
+
 const USAGE = 'Usage: DATABASE_URL=<url> node backend/scripts/setup-state.mjs [--json]\n' +
-  'The database URL must be provided in the DATABASE_URL environment variable.\n';
+  'The database URL must be provided in the DATABASE_URL environment variable.\n' +
+  'Remote hosts are refused by default. Only with the owner\'s approval, add ' + REMOTE_OPT_IN_FLAG +
+  ' and set DATABASE_SSL=true.\n';
+
+const REMOTE_REFUSED_TEXT = 'Refused: DATABASE_URL points to a host other than this machine. ' +
+  'Nothing was connected and nothing was read. Remote checks are off by default. ' +
+  'Use a local database for this check. Only with the owner\'s approval, set DATABASE_SSL=true and add ' +
+  REMOTE_OPT_IN_FLAG + '. The host is not printed.\n';
+
+const REMOTE_NEEDS_TLS_TEXT = 'Refused: a remote check needs DATABASE_SSL=true (TLS with certificate verification). ' +
+  'Nothing was connected.\n';
+
+const REMOTE_BANNER = [
+  '==============================================================',
+  'REMOTE DATABASE CHECK ENABLED (explicit opt-in)',
+  'This run connects to a database host that is not this machine,',
+  'over TLS with certificate verification. The check is read-only',
+  '(read-only transaction and read-only session), but the connection',
+  'leaves this machine. Run it only with the owner\'s approval.',
+  '=============================================================='
+].join('\n') + '\n';
 
 // Same single-query schema check as the app's setupSchemaReady() in src/auth-routes.ts.
 // Migration 014 columns are required because the bootstrap insert writes them.
@@ -129,6 +159,8 @@ export function isUnreachableError(error) {
 }
 
 // Validates the URL shape without echoing it. Returns an error label on failure, never the URL.
+// Query parameters, fragments, backslashes, whitespace and percent-encoded host characters are refused,
+// because the database driver would otherwise read a different host from the one checked here.
 export function validateDatabaseUrl(raw) {
   if (typeof raw !== 'string' || raw.trim() === '') return 'DATABASE_URL is not set';
   let parsed;
@@ -139,14 +171,38 @@ export function validateDatabaseUrl(raw) {
   }
   if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') return 'DATABASE_URL must use the postgres scheme';
   if (!parsed.hostname) return 'DATABASE_URL has no host';
+  if (/[?#]/.test(raw)) return 'DATABASE_URL must not contain query parameters or a fragment. Percent-encode special characters in the password';
+  if (/[\s\\]/.test(raw)) return 'DATABASE_URL contains a character that is not allowed. Percent-encode it';
+  if (!/^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)$/.test(parsed.hostname)) return 'DATABASE_URL host has characters that are not allowed';
   return null;
 }
 
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+const normalizeHost = (host) => String(host).replace(/^\[|\]$/g, '').toLowerCase();
+
+// Decides whether the target is this machine. Returns { problem, remote } and never the host itself.
+// The host that the database driver resolves must equal the host in the URL, so percent-encoding,
+// query overrides and environment fallbacks cannot move the connection to another machine.
+export function classifyDatabaseTarget(raw) {
+  const shape = validateDatabaseUrl(raw);
+  if (shape) return { problem: shape, remote: false };
+  const urlHost = normalizeHost(new URL(raw).hostname);
+  let driverHost;
+  try {
+    driverHost = normalizeHost(new pg.Client({ connectionString: raw }).host ?? '');
+  } catch {
+    return { problem: 'DATABASE_URL could not be read by the database driver', remote: false };
+  }
+  if (driverHost !== urlHost) return { problem: 'DATABASE_URL host could not be verified', remote: false };
+  return { problem: null, remote: !LOOPBACK_HOSTS.has(urlHost) };
+}
+
 export function parseArgs(argv) {
-  const args = { json: false, help: false, unknown: [] };
+  const args = { json: false, help: false, allowRemote: false, unknown: [] };
   for (const arg of argv) {
     if (arg === '--json') args.json = true;
     else if (arg === '--help' || arg === '-h') args.help = true;
+    else if (arg === REMOTE_OPT_IN_FLAG) args.allowRemote = true;
     else args.unknown.push(arg);
   }
   return args;
@@ -183,12 +239,13 @@ export async function inspectSetupState(connectionString, { useSsl = false, stat
   }
 }
 
-export function buildReport(classification, facts) {
+export function buildReport(classification, facts, { remote = false } = {}) {
   return {
     state: classification.state,
     name: classification.name,
     exitCode: classification.exitCode,
     description: classification.description,
+    remote,
     checks: facts.counts ?? null,
     notDetectableFromDatabase: NOT_DETECTABLE_FROM_DB.map((item) => item.state),
     readOnly: true
@@ -200,6 +257,7 @@ function formatText(report) {
     `Setup state: ${report.state} (${report.name})`,
     report.description
   ];
+  if (report.remote) lines.push('Target: REMOTE host (explicit opt-in was used). The host is not printed.');
   if (report.checks) {
     lines.push(`Users: ${report.checks.users_total} total, ${report.checks.users_active} active, ${report.checks.active_owners} active owner(s)`);
     lines.push(`Offices: ${report.checks.offices_total} total, ${report.checks.offices_active} active, ${report.checks.ready_offices} ready`);
@@ -209,12 +267,13 @@ function formatText(report) {
   return lines.join('\n') + '\n';
 }
 
-function unreachableReport(code) {
+function unreachableReport(code, { remote = false } = {}) {
   return {
     state: 'S2_OR_S7',
     name: 'unreachable_or_unknown',
     exitCode: EXIT.UNREACHABLE,
     description: 'The database could not be reached or a check failed. Errors are reported by class only.',
+    remote,
     errorClass: code,
     checks: null,
     notDetectableFromDatabase: NOT_DETECTABLE_FROM_DB.map((item) => item.state),
@@ -232,20 +291,29 @@ export async function main(argv = process.argv.slice(2), env = process.env, out 
     err.write('Unknown option. ' + USAGE);
     return EXIT.CONFIG_ERROR;
   }
-  const problem = validateDatabaseUrl(env.DATABASE_URL);
-  if (problem) {
-    err.write(`${problem}. ${USAGE}`);
+  const target = classifyDatabaseTarget(env.DATABASE_URL);
+  if (target.problem) {
+    err.write(`${target.problem}. ${USAGE}`);
     return EXIT.CONFIG_ERROR;
   }
+  if (target.remote && !args.allowRemote) {
+    err.write(REMOTE_REFUSED_TEXT);
+    return EXIT.REMOTE_REFUSED;
+  }
   const useSsl = env.DATABASE_SSL === 'true';
+  if (target.remote && !useSsl) {
+    err.write(REMOTE_NEEDS_TLS_TEXT);
+    return EXIT.CONFIG_ERROR;
+  }
+  if (target.remote) err.write(REMOTE_BANNER);
 
   let report;
   try {
     const facts = await inspectSetupState(env.DATABASE_URL, { useSsl });
-    report = buildReport(classifySetupState(facts), facts);
+    report = buildReport(classifySetupState(facts), facts, { remote: target.remote });
   } catch (error) {
     // Both network failures (S2) and other query failures (S7) end here. Only the error class is kept.
-    report = unreachableReport(safeErrorCode(error));
+    report = unreachableReport(safeErrorCode(error), { remote: target.remote });
   }
 
   if (args.json) out.write(JSON.stringify(report, null, 2) + '\n');
