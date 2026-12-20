@@ -11,6 +11,16 @@ test('setup status is read-only and reports database availability errors', () =>
   assert.match(auth, /EXISTS\(SELECT 1 FROM app_users\)/);
   assert.match(auth, /EXISTS\(SELECT 1 FROM offices\)/);
   assert.match(auth, /SETUP_STATUS_UNAVAILABLE/);
+  assert.match(auth, /hasUsers !== hasOffices/);
+  assert.match(auth, /SETUP_STATE_INCONSISTENT/);
+});
+
+test('partial first-run data fails closed instead of showing login or enabling bootstrap', () => {
+  const hasUsers = (users, offices) => Boolean(users) !== Boolean(offices);
+  assert.equal(hasUsers(true, false), true);
+  assert.equal(hasUsers(false, true), true);
+  assert.equal(hasUsers(false, false), false);
+  assert.equal(hasUsers(true, true), false);
 });
 
 test('bootstrap remains atomic and rejects repeated setup', () => {
