@@ -23,7 +23,8 @@ test('PostgreSQL migration chain is complete, ordered, and uniquely versioned', 
     '010_exchange_settlement_modes.sql',
     '011_office_asset_management.sql',
     '012_business_day_close_guard.sql',
-    '013_tripoli_office_timezone_default.sql'
+    '013_tripoli_office_timezone_default.sql',
+    '014_tnd_two_decimal_places.sql'
   ]);
   assert.equal(new Set(files.map((name) => name.slice(0, 3))).size, files.length);
 });
@@ -100,4 +101,14 @@ test('new offices default to the owner-approved Tripoli timezone without rewriti
   const sql = await read('013_tripoli_office_timezone_default.sql');
   assert.match(sql, /ALTER TABLE offices\s+ALTER COLUMN timezone SET DEFAULT 'Africa\/Tripoli'/i);
   assert.doesNotMatch(sql, /UPDATE offices\b/i);
+});
+
+
+test('TND precision migration is forward-only and refuses existing office or financial records', async () => {
+  const sql = await read('014_tnd_two_decimal_places.sql');
+  assert.match(sql, /IF EXISTS \(SELECT 1 FROM offices\)/i);
+  assert.match(sql, /OR EXISTS \(SELECT 1 FROM app_users\)/i);
+  assert.match(sql, /OR EXISTS \(SELECT 1 FROM vaults\)/i);
+  assert.match(sql, /SET minor_unit = 2 WHERE code = 'TND'/i);
+  assert.doesNotMatch(sql, /UPDATE (offices|app_users|vaults)\b/i);
 });
