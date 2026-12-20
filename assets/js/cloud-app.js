@@ -33,11 +33,11 @@
       <form id="cloud-setup" class="cloud-form">
         <h3>١) المكتب</h3>
         <label>اسم المكتب<input name="officeName" required maxlength="120" placeholder="مكتب معاذ للصرافة"></label>
-        <label>كود المكتب<input name="officeCode" required minlength="2" maxlength="16" pattern="[A-Za-z0-9_-]+" dir="ltr" placeholder="MAADH"></label>
+        <label>كود المكتب<input name="officeCode" required minlength="2" maxlength="16" pattern="[A-Za-z0-9_\\-]+" dir="ltr" placeholder="MAADH"></label>
         <label>العملة الأساسية<input value="دينار تونسي (TND) — منزلتان عشريتان" readonly></label>
         <h3>٢) حساب المالك</h3>
         <label>اسم المالك<input name="adminName" required maxlength="120"></label>
-        <label>اسم المستخدم<input name="adminUsername" required minlength="3" maxlength="40" pattern="[A-Za-z0-9._-]+" autocomplete="username" dir="ltr"></label>
+        <label>اسم المستخدم<input name="adminUsername" required minlength="3" maxlength="40" pattern="[A-Za-z0-9._\\-]+" autocomplete="username" dir="ltr"></label>
         <label>كلمة مرور الإعداد الأولي (Bootstrap Secret)<input name="bootstrapSecret" type="password" required minlength="32" maxlength="256" autocomplete="off"></label>
         <label>كلمة مرور المالك<input name="adminPassword" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
         <p class="cloud-muted">مفتاح Bootstrap يُرسل عبر HTTPS لتنفيذ الإعداد فقط، ولا يُحفظ في المتصفح أو قاعدة البيانات.</p>
