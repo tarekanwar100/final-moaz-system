@@ -74,7 +74,7 @@ NODE_ENV، PORT، HOST، DATABASE_URL، DATABASE_SSL، LOG_LEVEL، STATIC_DIR، 
 
 تعريف النطاق: "تشغيل" يعني أن الاختبار ينفّذ كود التطبيق أو يشغّل عملية حقيقية. "وحدة" يعني دالة نقية تُختبر مباشرة. "فحص نص المصدر" يعني أن الاختبار يقرأ ملفات الكود ويتحقق من محتواها دون تشغيلها.
 
-- npm test (مجلد backend): 251 من 251 نجح، ولا يوجد متخطى. منها 48 تشغيل، و13 وحدة، و190 فحص نص مصدر. ملفا csp-header-contract وsetup-first-run-contract يخلطان فحص النص مع التشغيل، وقد حُسبا هنا كتشغيل.
+- npm test (مجلد backend): 251 من 251 نجح، 0 فشل، ولا يوجد متخطى. الملفات 49: ستة منها تشغّل الكود فعلاً (csp-header-contract وsetup-first-run-contract وsetup-state-remote-guard وtrust-proxy-hops وtrust-proxy-rate-limit وtrust-proxy-global-limit)، واثنان يستوردان دوال نقية ويختبرانها مباشرة (financial-write-gate وfinancial-runtime-guard)، والباقي 41 ملفاً تقرأ نص ملفات الكود. التقسيم هنا بعدد الملفات، ولم يُحسب عدد الاختبارات لكل نوع على حدة.
 - test:postgres (قاعدة مؤقتة مرحّلة): 12 من 12 فحص نجح، تشغيل.
 - test:setup (قاعدة مؤقتة فارغة): 18 من 18 فحص نجح، تشغيل.
 - test:financial-runtime (خوادم حقيقية على قاعدة مؤقتة تُحذف بعد الاختبار): 18 من 18 فحص نجح، تشغيل، ولا يوجد متخطى.
