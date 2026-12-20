@@ -68,3 +68,38 @@ RELEASE NOT APPROVED — VERIFICATION INCOMPLETE
 - README_AR.md
 - RELEASE_INVENTORY_AR.md
 - الزيب maadh-exchange-v40-release.zip وملف الهاش maadh-exchange-v40-release.zip.sha256 (يُرفقان مع الرسالة، ولا يُكتب الهاش داخل هذا التقرير لتفادي التكرار)
+
+
+---
+
+# ملحق V47 — حالة التحقق بعد دمج V46
+
+**الحكم الحالي: RELEASE NOT APPROVED — STAGING VERIFICATION REQUIRED.**
+
+هذا الملحق أحدث من نتائج v40 التاريخية أعلاه، ويجب استخدامه عند تقييم حالة الإصدار الحالية.
+
+## ما تم إثباته
+
+- V46 مدموج في `main` في commit `36798bf7e03db906f22194ed3745bba93a775861`.
+- CI على commit الدمج شغّل PostgreSQL integration وDocker verify بنجاح.
+- Docker verify بنى الصورة محلياً داخل runner وشغّلها مع PostgreSQL 16 مؤقتاً وTLS/CA مؤقتة. لم يحدث push إلى registry أو deploy.
+- مصدر المستودع يحتوي على migrations مرقمة من 001 إلى 014؛ Migration 014 هي تغيير دقة TND إلى منزلتين.
+
+## ما لا يجوز استنتاجه
+
+- نجاح CI لا يثبت أن Migration 014 طُبقت على Neon أو أي قاعدة إنتاج.
+- نجاح Docker verify لا يثبت إعداد Render أو شهادة النطاق العام أو إعدادات الشبكة.
+- لا توجد في هذه المراجعة أدلة تشغيل على Render أو Neon، ولا أدلة UAT أو backup/restore إنتاجية.
+- لا يجوز تحويل الحالة إلى APPROVED اعتماداً على نتائج CI وحدها.
+
+## بوابات لازمة قبل أي إطلاق
+
+1. فحص إعدادات staging الفعلية دون كشف قيم الأسرار.
+2. التحقق من حالة `schema_migrations` في قاعدة staging، ومقارنة ذلك بملفات الهجرة 001–014.
+3. اختبار TLS وHTTPS وإعداد الوكيل العكسي على نطاق staging.
+4. اختبار Bootstrap مرة واحدة على قاعدة staging نظيفة ببيانات وهمية، ثم إزالة BOOTSTRAP_SECRET والتحقق من إغلاق المسار.
+5. تنفيذ backup وrestore موثقين على بيئة staging.
+6. إكمال UAT والتوقيع على النتائج.
+7. قرار مالك صريح منفصل قبل أي تعديل على Neon/Render أو تشغيل هجرة على قاعدة الإنتاج.
+
+تظل `FINANCIAL_WRITES_ENABLED=false` و`PRODUCTION_APPROVAL=false`. لا تُفتح الكتابة المالية ضمن هذه المرحلة.
