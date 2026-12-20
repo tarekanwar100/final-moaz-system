@@ -142,6 +142,32 @@ export async function verifySessionCsrf(sessionId: string, cookieToken: string |
 export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
   app.decorateRequest('auth', null);
 
+  // Public, read-only first-run status. Migration-only databases still require bootstrap.
+  app.get('/api/v1/setup/status', async (_request, reply) => {
+    try {
+      const result = await pool.query<{ has_users: boolean; has_offices: boolean }>(
+        'SELECT EXISTS(SELECT 1 FROM app_users) AS has_users, EXISTS(SELECT 1 FROM offices) AS has_offices'
+      );
+      const hasUsers = Boolean(result.rows[0]?.has_users);
+      const hasOffices = Boolean(result.rows[0]?.has_offices);
+      // A half-created installation is not a first-run state and must never be sent to login
+      // as though setup completed. Fail closed so an operator can inspect/reconcile it.
+      if (hasUsers !== hasOffices) {
+        return reply.code(503).header('Cache-Control', 'no-store').send({
+          error: { code: 'SETUP_STATE_INCONSISTENT', message: 'بيانات إعداد النظام غير مكتملة. يلزم فحص قاعدة البيانات قبل المتابعة.' }
+        });
+      }
+      const setupRequired = !hasUsers && !hasOffices;
+      return reply.header('Cache-Control', 'no-store').send({
+        setupRequired,
+        bootstrapEnabled: setupRequired && Boolean(config.BOOTSTRAP_SECRET)
+      });
+    } catch (error) {
+      _request.log.error({ err: error }, 'Initial setup status unavailable');
+      return reply.code(503).send({ error: { code: 'SETUP_STATUS_UNAVAILABLE', message: 'تعذر التحقق من حالة إعداد النظام. حاول مرة أخرى.' } });
+    }
+  });
+
   // One-time first-office bootstrap. The secret must be generated outside the app,
   // injected only for setup, then removed from the deployment environment.
   app.post<{ Body: { officeCode?: string; officeName?: string; adminUsername?: string; adminName?: string; adminPassword?: string } }>('/api/v1/setup/bootstrap', {
