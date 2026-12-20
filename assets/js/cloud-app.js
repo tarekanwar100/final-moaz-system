@@ -728,7 +728,7 @@
     catch(err) {
       if(err.status===401) await showInitialEntry();
       else frame(`<div class="cloud-brand">م</div><h1>تعذر الاتصال بالنظام</h1><p class="cloud-error">${esc(err.message)}</p><button id="setup-retry" class="cloud-primary">إعادة المحاولة</button>`);
-      const retry=document.getElementById('setup-retry'); if(retry)retry.onclick=boot;
+      const retry=document.getElementById('setup-retry'); if(retry)retry.onclick=()=>{state.booted=false;boot();};
     }
   }
   window.CloudApp={boot};
