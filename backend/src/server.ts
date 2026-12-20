@@ -22,6 +22,7 @@ import { registerCustomerTransferRoutes } from './customer-transfer-routes.js';
 import { registerExchangeInterofficeRoutes } from './exchange-interoffice-routes.js';
 import { registerOfficeAssetRoutes } from './office-asset-routes.js';
 import { registerReportRoutes } from './report-routes.js';
+import { trustProxyWarning } from './trust-proxy-warning.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const staticRoot = path.resolve(here, config.STATIC_DIR);
@@ -39,6 +40,10 @@ const app = Fastify({
   trustProxy: config.TRUST_PROXY_HOPS > 0 ? (_address: string, hop: number) => hop < config.TRUST_PROXY_HOPS : false,
   bodyLimit: 1_048_576
 });
+
+// Startup warning for hop counts that trust more proxies than a single load balancer adds. The value is not changed.
+const proxyTrustWarning = trustProxyWarning(config.TRUST_PROXY_HOPS);
+if (proxyTrustWarning) app.log.warn(proxyTrustWarning);
 
 // Reject cross-origin state changes. Browser requests must match the exact origin serving this API;
 // requests without Origin (non-browser clients) still rely on session + CSRF token checks.
